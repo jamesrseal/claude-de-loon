@@ -82,6 +82,12 @@
   }
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const fmt = (s) => { s = Math.max(0, Math.floor(s || 0)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
+  const len = (t) => (t.duration > 0 ? fmt(t.duration) : ""); // a song's length, e.g. "3:45" ("" when unknown)
+  const sub = (t) => `<div class="t2"><span class="a">${esc(t.artist || "")}</span>${len(t) ? `<span class="len">${len(t)}</span>` : ""}</div>`;
+  function total(secs) { // an album's running time: "34 min" or "1 hr 12 min"
+    const m = Math.round(secs / 60);
+    return m < 60 ? `${Math.max(1, m)} min` : `${Math.floor(m / 60)} hr${m % 60 ? ` ${m % 60} min` : ""}`;
+  }
   const big = (u) => (u ? u.replace(/=w\d+-h\d+/, "=w600-h600").replace(/\/(default|mqdefault|hqdefault|sddefault)\.jpg/, "/hqdefault.jpg") : "");
   function hue(s) { let h = 0; for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) % 360; return h; }
   function artStyle(t, el) {
@@ -131,11 +137,11 @@
   function renderQueue() {
     $("#queue").innerHTML = S.queue.map((t, i) => `
       <li data-i="${i}">${thumbHtml(t)}
-        <div class="tt"><div class="t1">${esc(t.title)}</div><div class="t2">${esc(t.artist)}</div>
+        <div class="tt"><div class="t1">${esc(t.title)}</div>${sub(t)}
         <div class="t3"><span class="dot ${t.pool}"></span>${esc(t.why)}</div></div>
         <button class="x" data-rm="${i}" aria-label="Remove">✕</button></li>`).join("") || `<p class="desc">Queue is empty.</p>`;
     $("#history").innerHTML = S.history.slice(-15).reverse().map((t) => `
-      <li>${thumbHtml(t)}<div class="tt"><div class="t1">${esc(t.title)}</div><div class="t2">${esc(t.artist)}</div></div><span></span></li>`).join("");
+      <li>${thumbHtml(t)}<div class="tt"><div class="t1">${esc(t.title)}</div>${sub(t)}</div><span></span></li>`).join("");
     const sb = $("#seedBanner");
     sb.classList.toggle("hidden", !S.seed);
     if (S.seed) sb.querySelector("span").textContent = "Session around " + (S.seed.label || "seed");
@@ -541,6 +547,7 @@
   // ---------------------------------------------------------------- ⋮ menu: playlist, open, copy
   const sheet = $("#sheet");
   const ytmUrl = (t) => "https://music.youtube.com/watch?v=" + encodeURIComponent(t.video_id);
+  const ytmAlbum = (x) => "https://music.youtube.com/browse/" + encodeURIComponent(x.id); // album, EP or single page
   sheet.addEventListener("click", (e) => { if (e.target === sheet) sheet.close(); }); // tap outside closes
   function openSheet(html) { $("#sheetBody").innerHTML = html; if (!sheet.open) sheet.showModal(); }
 
@@ -660,7 +667,7 @@
       $("#results").innerHTML =
         r.artists.map((a) => `<button data-artist="${esc(a.id)}" title="Start a session around this artist">◎ ${esc(a.name)}<small>artist${a.in_library ? " · yours" : ""}</small></button>`).join("") +
         r.tracks.map((t) => `<div class="res">
-          <button class="res-main" data-track="${esc(t.video_id)}" title="Start a session around this song">◎ ${esc(t.title)}<small>${esc(t.artist)}${t.in_library ? " · in library" : ""}</small></button>
+          <button class="res-main" data-track="${esc(t.video_id)}" title="Start a session around this song">◎ ${esc(t.title)}<small>${esc(t.artist)}${len(t) ? " · " + len(t) : ""}${t.in_library ? " · in library" : ""}</small></button>
           <button class="ghost sm" data-next="${esc(t.video_id)}">Play next</button>
           <button class="ghost sm" data-add="${esc(t.video_id)}">Add to queue</button></div>`).join("");
     }, 200);
@@ -745,7 +752,7 @@
   $("#btnPreview").onclick = async () => {
     const r = await api("queue", { profile: S.profile, n: 12, seed: S.seed });
     $("#preview").innerHTML = r.queue.map((t) => `<li>${thumbHtml(t)}<div class="tt"><div class="t1">${esc(t.title)}</div>
-      <div class="t2">${esc(t.artist)}</div><div class="t3"><span class="dot ${t.pool}"></span>${esc(t.why)}</div></div><span class="sc">${t.score.toFixed(2)}</span></li>`).join("");
+      ${sub(t)}<div class="t3"><span class="dot ${t.pool}"></span>${esc(t.why)}</div></div><span class="sc">${t.score.toFixed(2)}</span></li>`).join("");
   };
   $("#btnSaveAs").onclick = async () => {
     const base = S.profile.name;
@@ -869,12 +876,14 @@
     S.releases = r.releases;
     const row = (x) => {
       const i = S.releases.indexOf(x), n = x.tracks.length, played = x.tracks.filter((t) => t.played).length;
+      const secs = x.tracks.reduce((a, t) => a + (t.duration || 0), 0), kind = x.kind || "Album";
       return `<li data-ri="${i}">${thumbHtml({ thumb: x.thumb, artist: x.artist, title: x.title })}
         <button class="tt rel-open" data-ropen="${i}" aria-expanded="false" title="Show songs">
-          <div class="t1">${esc(x.title)}</div><div class="t2">${esc(x.artist || "")} · ${esc(x.kind || "Album")}</div>
-          <div class="t3">${ago(x.released)} · ${played ? `${played} of ${n} played` : n === 1 ? "1 song" : `${n} songs`}${seen && x.first_seen > seen ? ' · <b class="new">new</b>' : ""}</div></button>
-        <div class="rel-btns"><button class="ghost sm" data-rplay="${i}">Play</button><button class="ghost sm" data-radd="${i}" title="Add all its songs to the queue">Queue</button><button class="x" data-rhide="${i}" aria-label="Hide ${esc(x.title)}" title="Hide">✕</button></div>
-        <ol class="rel-tracks" hidden>${x.tracks.map((t, k) => `<li><button data-rtrack="${i}:${k}" title="Play next">${t.played ? "✓" : "·"} ${esc(t.title)}</button></li>`).join("")}</ol></li>`;
+          <div class="t1">${esc(x.title)}</div><div class="t2">${esc(x.artist || "")} · ${esc(kind)}</div>
+          <div class="t3">${ago(x.released)} · ${played ? `${played} of ${n} played` : n === 1 ? "1 song" : `${n} songs`}${secs ? " · " + total(secs) : ""}${seen && x.first_seen > seen ? ' · <b class="new">new</b>' : ""}</div></button>
+        <div class="rel-btns"><button class="ghost sm" data-rplay="${i}">Play</button><button class="ghost sm" data-radd="${i}" title="Add all its songs to the queue">Queue</button><a class="x ytm" href="${ytmAlbum(x)}" target="_blank" rel="noopener" aria-label="Open ${esc(x.title)} in YouTube Music" title="Open the full ${esc(kind.toLowerCase())} in YouTube Music">↗</a><button class="x" data-rhide="${i}" aria-label="Hide ${esc(x.title)}" title="Hide">✕</button></div>
+        <ol class="rel-tracks" hidden>${x.tracks.map((t, k) => `<li><button data-rtrack="${i}:${k}" title="Play next"><span class="rt">${t.played ? "✓" : "·"} ${esc(t.title)}</span><span class="len">${len(t)}</span></button></li>`).join("")}
+          <li><a class="rel-ytm" href="${ytmAlbum(x)}" target="_blank" rel="noopener">↗ Open the full ${esc(kind.toLowerCase())} in YouTube Music</a></li></ol></li>`;
     };
     $("#relMine").innerHTML = mine.map(row).join("");
     $("#relSug").innerHTML = sug.map(row).join("");
@@ -1085,7 +1094,7 @@
     const [fd, sz] = await Promise.all([api("finds"), api("snoozed")]);
     S.finds = fd.tracks;
     $("#finds").innerHTML = fd.tracks.slice(0, 50).map((t, i) => `<li>${thumbHtml(t)}
-      <div class="tt"><div class="t1">${esc(t.title)}</div><div class="t2">${esc(t.artist)}</div>
+      <div class="tt"><div class="t1">${esc(t.title)}</div>${sub(t)}
       <div class="t3">${FOUND_VIA[t.source] || ""} · first played ${new Date(t.first_played * 1000).toLocaleDateString()}</div></div>
       <button class="ghost sm" data-findnext="${i}">Play next</button></li>`).join("")
       + (fd.tracks.length > 50 ? `<p class="desc">…and ${fd.tracks.length - 50} more.</p>` : "")

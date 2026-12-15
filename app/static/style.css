@@ -141,6 +141,10 @@ h3 { font: 600 13px var(--sans); text-transform: uppercase; letter-spacing: .8px
 .tracks .tt { min-width: 0; }
 .tracks .t1 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tracks .t2 { font-size: 13px; color: var(--ink2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tracks .t2:has(.a) { display: flex; min-width: 0; }
+.tracks .t2 .a { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.tracks .t2 .len { flex: none; color: var(--ink3); font-variant-numeric: tabular-nums; }
+.tracks .t2 .a:not(:empty) + .len::before { content: "·"; margin: 0 6px; }
 .tracks .t3 { font-size: 11px; color: var(--ink3); text-transform: uppercase; letter-spacing: .3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tracks .x { color: var(--ink3); padding: 8px; }
 .tracks.dim li { opacity: .55; }
@@ -240,9 +244,15 @@ details summary { cursor: pointer; color: var(--amber2); }
 .releases .new { color: var(--amber); font-weight: 700; }
 .releases .rel-tracks li { display: block; padding: 0; border: 0; }
 .releases .rel-tracks { grid-column: 2 / -1; list-style: none; margin: 0; padding: 0 0 4px; }
-.releases .rel-tracks button { display: block; width: 100%; text-align: left; padding: 5px 0; font-size: 14px; color: var(--ink2);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.releases .rel-tracks button { display: flex; gap: 12px; width: 100%; text-align: left; padding: 5px 0; font-size: 14px; color: var(--ink2); }
+.releases .rel-tracks .rt { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.releases .rel-tracks .len { flex: none; color: var(--ink3); font-size: 13px; font-variant-numeric: tabular-nums; }
 .releases .rel-tracks button:hover { color: var(--ink); }
+.releases .rel-ytm { display: inline-block; padding: 8px 0 4px; font-size: 13px; color: var(--amber); text-decoration: none; }
+.releases .rel-ytm:hover { text-decoration: underline; }
+.releases .ytm { text-decoration: none; font-size: 16px; line-height: 1; }
+.releases .ytm:hover { color: var(--ink); }
+@media (max-width: 480px) { .releases .ytm { display: none; } } /* phones: the link under the song list does it, and the title keeps its room */
 
 .toast { position: fixed; left: 50%; bottom: calc(84px + var(--safe-b)); transform: translate(-50%, 20px); opacity: 0; pointer-events: none;
   background: var(--ink); color: var(--bg); padding: 9px 16px; border-radius: 99px; font-size: 14px; transition: .25s; z-index: 9; max-width: 90vw; text-align: center; }

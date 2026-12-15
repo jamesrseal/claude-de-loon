@@ -764,7 +764,7 @@ def finds(sp: Me):
     """Songs Deepcut brought in from outside your library (artist catalogues, related artists,
     radio, new releases) that you played here and then liked or saved."""
     rows = sp.db.q(
-        """SELECT t.video_id, t.title, t.artist, t.album, t.thumb, t.source, t.liked, t.in_library,
+        """SELECT t.video_id, t.title, t.artist, t.album, t.duration, t.thumb, t.source, t.liked, t.in_library,
                   MIN(p.ts) first_played, COUNT(p.id) plays
            FROM tracks t JOIN plays p ON p.video_id=t.video_id AND p.imported=0
            WHERE t.source IN ('artist','related','radio','release') AND t.upload=0
