@@ -165,6 +165,19 @@
           <textarea id="headers" rows="6" placeholder="Paste request headers here"></textarea>
           <button class="primary" id="btnConnect">Save headers</button>
         </details>
+        <details id="cookieBox">
+          <summary>Cookies file <span id="cookieState" class="hint"></span></summary>
+          <p class="desc" id="cookieStatus"></p>
+          <p class="desc">Optional. Add one if your uploads won't play, or YouTube keeps refusing songs. With it, every song plays as your account.</p>
+          <ol class="howto">
+            <li>Install the <b>Get cookies.txt LOCALLY</b> extension (Chrome) or <b>cookies.txt</b> (Firefox), and allow it in private windows.</li>
+            <li>In a private window, sign in at <b>music.youtube.com</b>, then click the extension → format <b>Netscape</b> → <b>Export</b>.</li>
+            <li>Close the private window straight away (don't sign out), then add the file here.</li>
+          </ol>
+          <p class="desc">It's your sign-in, so treat it like a password. It's only accepted over a secure (https://) connection or from your home network, only its YouTube and Google cookies are kept, and it stays on the server. Nobody, you included, can download it again.</p>
+          <input type="file" id="cookieFile" accept=".txt,text/plain" hidden>
+          <div class="btns"><button class="ghost" id="btnCookieAdd">Add cookies.txt…</button><button class="ghost" id="btnCookieRemove" hidden>Remove</button></div>
+        </details>
       </div>
 
       <div class="card">

@@ -22,11 +22,11 @@ import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
-from . import ailabels, config, share
+from . import ailabels, config, cookies, share
 from . import ytm
 from .accounts import ROLES, AccountError, Accounts, public
 from .db import track_dict
@@ -416,6 +416,7 @@ def status(request: Request, sp: Me):
         "settings": sp.settings(),
         "stream_key": _stream_key(u),
         "me": _me_info(u),
+        "cookies": cookies.info(sp.cookies_file),
         "version": config.VERSION,
     }
 
@@ -424,9 +425,20 @@ class SetupIn(BaseModel):
     headers: str
 
 
+def _need_secure_upload(request: Request, what: str):
+    """Sign-ins (headers, cookies.txt) only travel encrypted, or within the home network."""
+    if not cookies.upload_allowed(request.url.scheme, request.client.host if request.client else "", request.headers):
+        raise HTTPException(
+            403, f"For your safety, {what} can only be added over a secure (https://) connection, "
+            "or from a device on the same home network as the server.",
+        )
+
+
 @app.post("/api/setup")
-def setup(sp: Me, body: SetupIn):
+def setup(request: Request, sp: Me, body: SetupIn):
     from ytmusicapi import YTMusic, setup as yt_setup
+
+    _need_secure_upload(request, "YouTube Music headers")
 
     # Write to a scratch file and prove the headers work before replacing ones that might.
     tmp = sp.auth_file.with_suffix(".new")
@@ -446,6 +458,30 @@ def setup(sp: Me, body: SetupIn):
     tmp.replace(sp.auth_file)
     sp.reset_client()
     return {"ok": True, "account": account}
+
+
+class CookiesIn(BaseModel):
+    text: str = Field(max_length=cookies.MAX_BYTES)
+
+
+@app.post("/api/cookies")
+def cookies_add(request: Request, sp: Me, body: CookiesIn):
+    """Add (or replace) this account's cookies.txt. Only a summary ever comes back, never the cookies."""
+    _need_secure_upload(request, "a cookies.txt")
+    try:
+        content, n = cookies.clean(body.text)
+    except cookies.CookieError as e:
+        raise HTTPException(400, str(e))
+    cookies.save(sp.cookies_file, content)
+    log.info("account %s added a cookies.txt (%d cookies)", sp.uid, n)
+    return {"ok": True, "cookies": cookies.info(sp.cookies_file)}
+
+
+@app.delete("/api/cookies")
+def cookies_remove(sp: Me):
+    sp.cookies_file.unlink(missing_ok=True)
+    log.info("account %s removed its cookies.txt", sp.uid)
+    return {"ok": True, "cookies": cookies.info(sp.cookies_file)}
 
 
 class SyncIn(BaseModel):

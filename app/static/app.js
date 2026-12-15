@@ -1058,6 +1058,7 @@
     $("#connStatus").innerHTML = st.demo ? "Demo mode — a made-up account so you can try things out."
       : st.connected ? "Connected." : "Not connected yet.";
     $("#setupBox").open = !st.connected;
+    renderCookies(st.cookies || {});
     const sy = st.sync;
     $("#syncStatus").textContent = sy.running ? `Syncing: ${sy.stage}…`
       : sy.error ? `Last sync failed: ${sy.error}`
@@ -1148,6 +1149,31 @@
   $("#btnConnect").onclick = async () => {
     try { const r = await api("setup", { headers: $("#headers").value }); $("#headers").value = ""; toast(`Connected${r.account ? " as " + r.account : ""} — starting a sync`); await api("sync", { full: true }); refreshSettings(); }
     catch (e) { toast(e.message); }
+  };
+  // cookies.txt: read in the browser, sent once to the server, never shown or sent back.
+  function renderCookies(c) {
+    $("#cookieState").textContent = c.present ? "· added" : "· none";
+    $("#cookieStatus").textContent = c.present
+      ? `Added ${new Date(c.added * 1000).toLocaleString()}${c.count ? ` · ${c.count} cookies` : ""}. Every song plays as your account. Add a new file to replace it.`
+      : "";
+    $("#cookieStatus").hidden = !c.present;
+    $("#btnCookieAdd").textContent = c.present ? "Replace cookies.txt…" : "Add cookies.txt…";
+    $("#btnCookieRemove").hidden = !c.present;
+  }
+  $("#btnCookieAdd").onclick = () => $("#cookieFile").click();
+  $("#cookieFile").onchange = async (e) => {
+    const f = e.target.files[0]; e.target.value = ""; // so picking the same file again still works
+    if (!f) return;
+    if (f.size > 512 * 1024) return toast("That file is too big to be a cookies.txt");
+    try {
+      const r = await api("cookies", { text: await f.text() });
+      renderCookies(r.cookies); toast("Cookies added: songs now play as your account");
+    } catch (err) { toast(err.message); }
+  };
+  $("#btnCookieRemove").onclick = async () => {
+    if (!confirm("Remove your cookies.txt from the server? Songs will play without your account again.")) return;
+    try { const r = await api("cookies", null, "DELETE"); renderCookies(r.cookies); toast("Cookies removed"); }
+    catch (err) { toast(err.message); }
   };
   $("#btnSync").onclick = async () => { await api("sync", { full: true }); refreshSettings(); };
   $("#btnSyncLib").onclick = async () => { await api("sync", { full: false }); refreshSettings(); };

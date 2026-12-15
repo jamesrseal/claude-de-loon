@@ -178,14 +178,19 @@ This is ytmusicapi's [browser authentication](https://ytmusicapi.readthedocs.io/
 3. Right-click a POST `browse?…` request → **Copy → Copy request headers**.
 4. Paste the headers into Settings. They're saved in your account's data folder (`browser.json`) and stay valid until you sign out of that browser session. Each person does this with their own account.
 
-**Optional:** if YouTube starts asking yt-dlp to sign in, or you want Premium audio quality, export a `cookies.txt` (Netscape format) from the same browser and put it next to your `browser.json` (for the root account, that's `/config/cookies.txt`).
+**Optional: a cookies.txt.** If your uploads won't play, YouTube starts refusing songs, or you want Premium audio quality, add a `cookies.txt` in **Settings → YouTube Music → Cookies file**. With one, every song plays as your account.
+1. Install the **Get cookies.txt LOCALLY** extension (Chrome) or **cookies.txt** (Firefox), and allow it in private windows.
+2. In a private window, sign in at music.youtube.com, then click the extension → format **Netscape** → **Export**.
+3. Close the private window straight away (don't sign out: YouTube refreshes the cookies of an open session), then add the file in Settings.
+
+A cookies.txt is a sign-in, so Claude de Loon is careful with it. It's only accepted over HTTPS or from a device on the server's own network, never over plain HTTP from outside. Only its YouTube and Google cookies are kept. It's saved in your account's data folder, readable by the server only. It's never sent back to any browser. Each account has its own. The headers you paste follow the same HTTPS-or-home-network rule.
 
 ### Your uploads
 Songs you uploaded to YouTube Music are synced as library songs and labelled **Your upload** in the queue. They're private to your account, so Deepcut plays them using the cookies from the headers you pasted, and uses those cookies for uploads only. Everything else streams without your account. If you've added a `cookies.txt`, that's used instead.
 
 An uploaded song by an artist YouTube Music knows counts as that artist, for artist spacing, fatigue and blocking. Uploads don't get *deep cut* ranks or YT Music radio.
 
-If uploads won't play, paste fresh headers in Settings, or add a `cookies.txt`. The server log explains which upload failed.
+If uploads won't play, paste fresh headers in Settings, or add a `cookies.txt` there. The server log explains which upload failed.
 
 ## Sync settings (Settings tab)
 | Setting | Default | What it controls |

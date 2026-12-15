@@ -263,3 +263,5 @@ details summary { cursor: pointer; color: var(--amber2); }
   #view-now.active { display: grid; grid-template-columns: 420px 1fr; gap: 0 40px; align-items: start; }
   #view-now .art-wrap { grid-row: span 6; }
 }
+#cookieBox { margin-top: 12px; }
+#cookieState { color: var(--ink3); font-size: 13px; }
