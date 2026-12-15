@@ -107,4 +107,5 @@ tests/         engine + API tests (run: pytest)
 ## Caveats
 - ytmusicapi and yt-dlp are both unofficial. Playing audio this way is meant for personal use and isn't sanctioned by YouTube. Expect occasional breakage after YouTube changes, which the weekly image rebuild usually fixes.
 - The googlevideo audio URLs only work from the IP that requested them, so all audio is proxied through your server.
+- The first track after opening the app takes ~8 seconds to start: yt-dlp needs a few seconds to resolve it, and YouTube's audio URLs only become valid a few seconds after they're issued. The player resolves the next track while the current one plays, so skips and track changes are near-instant after that.
 - Uploaded songs (your own uploads library) aren't included yet.

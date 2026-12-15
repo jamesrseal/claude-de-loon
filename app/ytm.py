@@ -104,6 +104,18 @@ def make_client(auth_file, demo: bool):
     return YTMusic(str(auth_file))
 
 
+AUTH_EXPIRED = "YouTube Music rejected your saved headers (they've probably expired). Paste fresh ones in Settings → Connect your account."
+
+
+def friendly_error(e: Exception) -> str:
+    """Expired browser headers make YT Music answer with a non-JSON page, which ytmusicapi
+    surfaces as a bare JSON parse error. Say what actually went wrong."""
+    msg = str(e)
+    if isinstance(e, json.JSONDecodeError) or any(s in msg for s in ("401", "403", "Unauthorized", "Forbidden")):
+        return AUTH_EXPIRED
+    return msg
+
+
 # ---------------------------------------------------------------------------
 # sync
 # ---------------------------------------------------------------------------
@@ -140,7 +152,7 @@ class Syncer:
             self._stage("done")
         except Exception as e:  # surface to UI
             log.exception("sync failed")
-            self.status["error"] = str(e)
+            self.status["error"] = friendly_error(e)
             self._stage("failed")
         finally:
             self.status["running"] = False

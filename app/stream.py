@@ -21,6 +21,7 @@ class Resolved:
     headers: dict
     mime: str
     expires: float
+    available_at: float = 0  # some clients' URLs 403 until a few seconds after they're issued
 
 
 class Resolver:
@@ -47,6 +48,8 @@ class Resolver:
             "no_warnings": True,
             "noplaylist": True,
             "skip_download": True,
+            # yt-dlp only enables deno by default; also accept node for installs outside Docker.
+            "js_runtimes": {"deno": {}, "node": {}},
         }
         if self.cookies_file and self.cookies_file.exists():
             opts["cookiefile"] = str(self.cookies_file)
@@ -54,7 +57,9 @@ class Resolver:
             info = ydl.extract_info(f"https://music.youtube.com/watch?v={vid}", download=False)
         ext = info.get("audio_ext") or info.get("ext") or "m4a"
         mime = {"m4a": "audio/mp4", "mp4": "audio/mp4", "webm": "audio/webm", "opus": "audio/ogg"}.get(ext, "audio/mp4")
-        r = Resolved(info["url"], dict(info.get("http_headers") or {}), mime, time.time() + TTL)
+        r = Resolved(
+            info["url"], dict(info.get("http_headers") or {}), mime, time.time() + TTL, info.get("available_at") or 0
+        )
         with self.lock:
             self.cache[vid] = r
         return r

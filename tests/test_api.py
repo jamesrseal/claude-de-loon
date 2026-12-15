@@ -56,3 +56,67 @@ def test_end_to_end():
     r = c.get(f"/api/stream/{t['video_id']}")
     assert r.status_code == 200 and r.headers["content-type"] == "audio/wav"
     assert c.get("/").status_code == 200
+
+
+HEADERS = (
+    "Host: music.youtube.com\nUser-Agent: Mozilla/5.0\nAccept: */*\nContent-Type: application/json\n"
+    "X-Goog-AuthUser: 0\nAuthorization: SAPISIDHASH 1700000000_abc\nx-origin: https://music.youtube.com\nCookie: SAPISID=abc/def; __Secure-3PAPISID=abc/def; HSID=x\n"
+)
+
+
+def test_setup_rejects_headers_youtube_refuses(monkeypatch):
+    import ytmusicapi
+
+    def refuse(self):
+        raise ValueError("Expecting value: line 1 column 1 (char 0)")
+
+    monkeypatch.setattr(ytmusicapi.YTMusic, "get_account_info", refuse)
+    r = c.post("/api/setup", json={"headers": HEADERS})
+    assert r.status_code == 400 and "didn't accept" in r.json()["detail"]
+    assert not main.config.AUTH_FILE.exists() and not main.config.AUTH_FILE.with_suffix(".new").exists()
+
+
+def test_setup_saves_working_headers(monkeypatch):
+    import ytmusicapi
+
+    monkeypatch.setattr(ytmusicapi.YTMusic, "get_account_info", lambda self: {"accountName": "Tester"})
+    r = c.post("/api/setup", json={"headers": HEADERS})
+    assert r.json() == {"ok": True, "account": "Tester"}
+    assert main.config.AUTH_FILE.exists()
+    main.config.AUTH_FILE.unlink()
+
+
+def test_expired_headers_get_a_readable_sync_error():
+    import json
+
+    from app.ytm import AUTH_EXPIRED, friendly_error
+
+    try:
+        json.loads("<html>")
+    except json.JSONDecodeError as e:
+        assert friendly_error(e) == AUTH_EXPIRED
+    assert friendly_error(RuntimeError("Not connected yet")) == "Not connected yet"
+
+
+def test_stream_waits_for_available_at(monkeypatch):
+    """YouTube's TV-client URLs 403 until `available_at`; the proxy must wait rather than fail."""
+    import httpx
+
+    from app.stream import Resolved
+
+    live_at = time.time() + 1.5
+    monkeypatch.setattr(main.config, "DEMO", False)
+    monkeypatch.setattr(main.resolver, "resolve", lambda vid: Resolved("https://gv.test/a", {}, "audio/mp4", time.time() + 99, live_at))
+
+    class Body(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"abc"
+
+    def upstream(req):
+        if time.time() < live_at:
+            return httpx.Response(403)
+        return httpx.Response(206, stream=Body(), headers={"content-range": "bytes 0-2/3"})
+
+    monkeypatch.setattr(main, "http", httpx.AsyncClient(transport=httpx.MockTransport(upstream)))
+    r = c.get("/api/stream/x", headers={"Range": "bytes=0-"})
+    assert r.status_code == 206 and r.content == b"abc"

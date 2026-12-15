@@ -133,7 +133,12 @@
     S.current = t; S.started = Date.now();
     audio.src = "api/stream/" + encodeURIComponent(t.video_id);
     audio.play().catch(() => {});
-    renderNow(); renderQueue(); persist(); fill();
+    renderNow(); renderQueue(); persist();
+    fill().then(prefetchNext, prefetchNext);
+  }
+  function prefetchNext() {
+    const n = S.queue[0];
+    if (n) api("prefetch/" + encodeURIComponent(n.video_id), {}).catch(() => {});
   }
   function finish(skippedByUser) {
     const t = S.current;
@@ -390,7 +395,7 @@
     refreshSettings();
   });
   $("#btnConnect").onclick = async () => {
-    try { await api("setup", { headers: $("#headers").value }); $("#headers").value = ""; toast("Connected — starting a sync"); await api("sync", { full: true }); refreshSettings(); }
+    try { const r = await api("setup", { headers: $("#headers").value }); $("#headers").value = ""; toast(`Connected${r.account ? " as " + r.account : ""} — starting a sync`); await api("sync", { full: true }); refreshSettings(); }
     catch (e) { toast(e.message); }
   };
   $("#btnSync").onclick = async () => { await api("sync", { full: true }); refreshSettings(); };

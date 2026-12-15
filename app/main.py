@@ -1,5 +1,6 @@
 """Deepcut: a self-hosted YouTube Music player with a discovery algorithm you control."""
 
+import asyncio
 import hashlib
 import json
 import hmac
@@ -123,14 +124,26 @@ class SetupIn(BaseModel):
 
 @app.post("/api/setup")
 def setup(body: SetupIn):
-    from ytmusicapi import setup as yt_setup
+    from ytmusicapi import YTMusic, setup as yt_setup
 
+    # Write to a scratch file and prove the headers work before replacing ones that might.
+    tmp = config.AUTH_FILE.with_suffix(".new")
     try:
-        yt_setup(filepath=str(config.AUTH_FILE), headers_raw=body.headers)
+        yt_setup(filepath=str(tmp), headers_raw=body.headers)
     except Exception as e:
+        tmp.unlink(missing_ok=True)
         raise HTTPException(400, f"Couldn't read those headers: {e}")
+    try:
+        account = YTMusic(str(tmp)).get_account_info().get("accountName")
+    except Exception as e:
+        tmp.unlink(missing_ok=True)
+        log.warning("header check failed: %r", e)
+        raise HTTPException(
+            400, "YouTube Music didn't accept those headers. Make sure you're signed in, then copy them again from a fresh browse request."
+        )
+    tmp.replace(config.AUTH_FILE)
     _client["yt"] = None
-    return {"ok": True}
+    return {"ok": True, "account": account}
 
 
 class SyncIn(BaseModel):
@@ -342,6 +355,10 @@ async def stream(vid: str, request: Request):
         except Exception as e:
             log.warning("resolve %s failed: %s", vid, e)
             raise HTTPException(502, "Couldn't get audio for this track")
+        # YouTube's TV client (which yt-dlp picks when a JS runtime is present) issues URLs that
+        # 403 until `available_at`, usually ~4s away. yt-dlp's own downloader waits; so must we.
+        if (wait := r.available_at - time.time()) > 0:
+            await asyncio.sleep(min(wait, 15))
         headers = {k: v for k, v in r.headers.items() if k.lower() in ("user-agent", "accept-language", "referer", "origin")}
         if "range" in request.headers:
             headers["Range"] = request.headers["range"]
@@ -358,6 +375,19 @@ async def stream(vid: str, request: Request):
             background=BackgroundTask(upstream.aclose),
         )
     raise HTTPException(502, "Upstream refused the stream")
+
+
+@app.post("/api/prefetch/{vid}")
+def prefetch(vid: str):
+    """Resolve the next track while this one plays, so skipping doesn't mean ~7s of silence."""
+    if not config.DEMO:
+        def warm():
+            try:
+                resolver.resolve(vid)
+            except Exception as e:
+                log.info("prefetch %s failed: %s", vid, e)
+        threading.Thread(target=warm, daemon=True).start()
+    return {"ok": True}
 
 
 # ---------------------------------------------------------------------------

@@ -6,3 +6,4 @@ config/
 browser.json
 cookies.txt
 .secret
+.venv/
