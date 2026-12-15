@@ -331,15 +331,16 @@
   $("#btnNext").onclick = () => next(true);
   $("#btnPrev").onclick = prev;
 
-  // Keyboard shortcuts: Space play/pause, J next, K previous, L jump 10 s ahead, M mute.
+  // Keyboard shortcuts: Space play/pause, J next, K previous, H / L jump 10 s back / ahead, M mute.
   // Ignored while typing, while the ⋮ menu is open, and with Ctrl/Cmd/Alt (browser shortcuts).
   document.addEventListener("keydown", (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey || e.repeat && e.key === " ") return;
-    if (e.target.closest("input, textarea, select, [contenteditable]") || $("#sheet").open) return;
+    if (e.target.closest?.("input, textarea, select, [contenteditable]") || $("#sheet").open) return;
     const keys = {
       " ": () => $("#btnPlay").click(),
       j: () => next(true),
       k: prev,
+      h: () => { audio.currentTime = Math.max(0, audio.currentTime - 10); }, // jump 10 seconds back
       l: () => { // jump 10 seconds ahead, stopping short of the end
         const d = audio.duration && isFinite(audio.duration) ? audio.duration : 0;
         if (d) audio.currentTime = Math.min(audio.currentTime + 10, Math.max(0, d - 1));

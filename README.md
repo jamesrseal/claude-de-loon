@@ -51,7 +51,7 @@ Your YT Music history is imported on each sync as a rough "last played" for song
 
 ### Player controls
 - **Volume and mute** sit under the play button and are remembered between visits. iPhones and iPads don't let web pages set the volume, so there you use the hardware buttons and the slider is hidden.
-- **Keyboard shortcuts** (on a computer): **Space** play/pause, **J** next song, **K** previous song, **L** jump 10 seconds ahead, **M** mute. They're ignored while you're typing in search.
+- **Keyboard shortcuts** (on a computer): **Space** play/pause, **J** next song, **K** previous song, **H / L** jump 10 seconds back / ahead, **M** mute. They're ignored while you're typing in search.
 - **Repeat one** replays the current song until you turn it off or skip. Each full listen counts as a play.
 - **⋮** opens **Save to playlist** (one of your YouTube Music playlists, or a new private one), **Open in YouTube Music** and **Copy link**.
 - In the Queue tab's search, a song result has three actions. Tap the song itself to start a session around it. **Play next** puts it at the top of the queue. **Add to queue** puts it after the other songs you've added, ahead of Deepcut's own picks. Songs you add stay when you Reshuffle or apply a new profile.
