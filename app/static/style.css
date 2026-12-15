@@ -78,6 +78,18 @@ input[type=range]::-moz-range-thumb { width: 14px; height: 14px; border: 0; bord
 .play svg { width: 30px; height: 30px; fill: currentColor; stroke: none; }
 .play .i-pause, .playing .play .i-play { display: none; }
 .playing .play .i-pause { display: block; }
+/* loading: a ring around the play button (after a moment, so quick changes don't flicker) */
+.play { position: relative; }
+.loading .play::after { content: ""; position: absolute; inset: -7px; border-radius: 50%; border: 3px solid transparent;
+  border-top-color: var(--amber); border-right-color: var(--amber); pointer-events: none;
+  animation: spin .9s linear infinite, appear .25s ease .3s both; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@keyframes appear { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .loading .play::after { border-color: var(--amber); opacity: .55; animation: appear .25s ease .3s both; }
+}
+.times .loading-note { flex: 1; min-width: 0; text-align: center; color: var(--amber2, var(--amber)); padding: 0 8px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .banner { display: flex; gap: 10px; align-items: flex-start; margin: 4px 0 14px; padding: 10px 12px; border-radius: 12px;
   background: #3a1d17; border: 1px solid #6b3328; color: #f3d2c8; font-size: 13px; line-height: 1.4; }
 .banner span { flex: 1; }

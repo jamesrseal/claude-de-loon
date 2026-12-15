@@ -171,6 +171,31 @@
     const [out, inn] = fadeEls; fadeEls = null;
     inn._fade = 1; retire(out); applyVolume();
   }
+  // Loading: the first song can take ~8 seconds (YouTube's audio links only work a few seconds
+  // after they're issued), so show that something is happening. The ring around the play button
+  // appears after a moment; a short note under the seek bar follows if it takes longer.
+  let loadT, loadTok = 0, playedOnce = false;
+  function setLoading(on) {
+    clearTimeout(loadT);
+    document.body.classList.toggle("loading", on);
+    $("#btnPlay").setAttribute("aria-busy", String(on));
+    const note = $("#loadingNote");
+    note.textContent = "";
+    if (!on) return;
+    const first = !playedOnce;
+    loadT = setTimeout(() => {
+      note.textContent = first ? "Getting the first song ready…" : "Loading…";
+      loadT = setTimeout(() => {
+        note.textContent = first ? "The first song takes a few seconds…" : "Still loading…";
+        loadT = setTimeout(() => { note.textContent = "Still working… YouTube is slow right now"; }, 9000);
+      }, 3500);
+    }, 1000);
+  }
+  function startPlayback() { // audio.play(), showing the loading state until sound actually starts
+    const tok = ++loadTok;
+    setLoading(true);
+    audio.play().catch((e) => { if (tok === loadTok && e.name !== "AbortError") setLoading(false); }); // e.g. autoplay blocked
+  }
   function play(t, { fade = 0, autoplay = true, at = 0 } = {}) {
     if (!t) return;
     endFade();
@@ -181,7 +206,7 @@
     if (reuse && fade > 0 && !old.paused) { audio._fade = 0; startFade(old, audio, fade); }
     else { audio._fade = 1; if (reuse) retire(old); }
     applyVolume();
-    if (autoplay) audio.play().catch(() => {});
+    if (autoplay) startPlayback(); else setLoading(false);
     loadLoudness(audio, t.video_id);
     renderNow(); renderQueue(); persist();
     fill().then(prefetchNext, prefetchNext);
@@ -333,7 +358,8 @@
 
   onAudio("play", () => document.body.classList.add("playing"));
   onAudio("pause", () => { document.body.classList.remove("playing"); if (S.current && !fadeT) persist(); }); // save the exact position
-  onAudio("playing", () => { S.errStreak = 0; $("#playBanner").hidden = true; });
+  onAudio("playing", () => { S.errStreak = 0; $("#playBanner").hidden = true; playedOnce = true; setLoading(false); });
+  onAudio("waiting", () => { if (!audio.paused) setLoading(true); }); // buffering mid-song, e.g. after a seek
   onAudio("loadedmetadata", () => { if (S.resumeAt) { audio.currentTime = S.resumeAt; S.resumeAt = 0; } });
   onAudio("ended", () => {
     if (S.repeat && S.current) {
@@ -354,6 +380,7 @@
   });
   onAudio("error", () => {
     if (!S.current || !audio.getAttribute("src")) return;
+    setLoading(false);
     const t = S.current; S.current = null; S.history.push(t);
     S.errStreak++;
     if (S.errStreak >= 2) $("#playBanner").hidden = false; // likely YouTube changed something, not this one song
@@ -443,8 +470,8 @@
     if (!S.current) { await fill(1); return play(S.queue.shift()); }
     if (audio.paused) {
       if (!audio.getAttribute("src") || audio._vid !== S.current.video_id) play(S.current, { at: S.resumeAt || 0 });
-      else audio.play();
-    } else { endFade(); audio.pause(); }
+      else startPlayback();
+    } else { endFade(); audio.pause(); setLoading(false); }
   };
   $("#btnNext").onclick = () => next(true);
   $("#btnPrev").onclick = prev;
@@ -473,7 +500,7 @@
   if ("mediaSession" in navigator) {
     const ms = navigator.mediaSession;
     ms.setActionHandler("play", () => audio.play());
-    ms.setActionHandler("pause", () => { endFade(); audio.pause(); });
+    ms.setActionHandler("pause", () => { endFade(); audio.pause(); setLoading(false); });
     ms.setActionHandler("nexttrack", () => next(true));
     ms.setActionHandler("previoustrack", prev);
     try { ms.setActionHandler("seekto", (e) => { audio.currentTime = e.seekTime; }); } catch {}
