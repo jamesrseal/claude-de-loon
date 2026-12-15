@@ -28,4 +28,7 @@ DEFAULT_SETTINGS = {
     "sync_ratings": True,  # thumbs up/down also likes/dislikes in YouTube Music
     "report_history": False,  # add finished plays to your YouTube Music history
     "hide_ai": True,  # never queue songs YouTube labels as made with generative AI
+    "auto_sync": True,  # library sync daily, full sync weekly, in the background
+    "normalize_volume": True,  # turn loud songs down to YouTube's loudness target
+    "crossfade": 0,  # seconds of overlap between songs; 0 = gapless
 }

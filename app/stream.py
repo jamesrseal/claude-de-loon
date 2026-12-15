@@ -25,6 +25,52 @@ class Resolved:
     available_at: float = 0  # some clients' URLs 403 until a few seconds after they're issued
 
 
+def loudness_from_player(data: dict) -> float | None:
+    """dB a track sits above YouTube's loudness target, from a player response (None if absent)."""
+    ac = ((data or {}).get("playerConfig") or {}).get("audioConfig") or {}
+    if isinstance(ac.get("loudnessDb"), (int, float)):
+        return float(ac["loudnessDb"])
+    if isinstance(ac.get("trackAbsoluteLoudnessLkfs"), (int, float)):
+        return float(ac["trackAbsoluteLoudnessLkfs"]) - float(ac.get("loudnessTargetLkfs", -14))
+    return None
+
+
+def fetch_loudness(vid: str) -> float | None:
+    """YouTube measures every track's loudness, but only tells some of its apps. Ask as those
+    apps (client details come from yt-dlp, which keeps them current). None if we can't tell."""
+    import copy
+
+    import httpx
+
+    try:
+        from yt_dlp.extractor.youtube._base import INNERTUBE_CLIENTS
+    except Exception:
+        return None
+    for name in ("android_vr", "visionos", "ios"):
+        c = INNERTUBE_CLIENTS.get(name)
+        if not c:
+            continue
+        ctx = copy.deepcopy(c["INNERTUBE_CONTEXT"])
+        client = ctx["client"]
+        try:
+            r = httpx.post(
+                f"https://{c.get('INNERTUBE_HOST', 'www.youtube.com')}/youtubei/v1/player?prettyPrint=false",
+                json={"context": ctx, "videoId": vid},
+                headers={
+                    "User-Agent": client.get("userAgent", "Mozilla/5.0"),
+                    "X-YouTube-Client-Name": str(c.get("INNERTUBE_CONTEXT_CLIENT_NAME", "")),
+                    "X-YouTube-Client-Version": client.get("clientVersion", ""),
+                },
+                timeout=10,
+            )
+            db = loudness_from_player(r.json())
+            if db is not None:
+                return db
+        except Exception as e:
+            log.info("loudness via %s failed for %s: %s", name, vid, e)
+    return None
+
+
 def headers_to_cookiefile(auth_file, out) -> bool:
     """Write the Cookie header saved in ytmusicapi's browser.json as a Netscape cookies file
     that yt-dlp can load. Returns False if there's no cookie to write."""

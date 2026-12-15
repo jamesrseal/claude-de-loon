@@ -191,6 +191,8 @@ class Engine:
                 continue
             if hide_ai and t.get("ai") == 1:  # YouTube labels it as made with generative AI
                 continue
+            if (t.get("snoozed_until") or 0) > now:  # "not now" — back after the snooze ends
+                continue
             dur = t["duration"] or 0
             if dur and not (p["min_duration"] <= dur <= p["max_duration"]):
                 continue

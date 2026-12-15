@@ -45,6 +45,7 @@ Five presets are included: **Deep Cuts** (the default), **Never Played**, **Arti
 - **Full plays** feed play count, staleness and artist fatigue.
 - **👍** marks a song as liked, and with *sync ratings* on it is also liked in YouTube Music, which puts it in your library. **👎** means never play it again.
 - **Less of this artist** blocks the artist. You can undo it in Settings.
+- **Not now** (in the ⋮ menu) snoozes a song for a month: it skips without counting as a skip, then stays out of your queues until the month is up. It sits between a skip and 👎. Snoozed songs are listed in Settings, where you can wake them early.
 - **Session around this** builds a queue that stays near one song or artist. It pulls that song's YT Music radio the first time.
 
 Your YT Music history is imported on each sync as a rough "last played" for songs Deepcut hasn't played itself. YT Music only reports *Today / This week / March 2026*, so Deepcut's own play log takes over from there.
@@ -54,6 +55,13 @@ Your YT Music history is imported on each sync as a rough "last played" for song
 - **Keyboard shortcuts** (on a computer): **Space** play/pause, **J** next song, **K** previous song, **H / L** jump 10 seconds back / ahead, **M** mute. They're ignored while you're typing in search.
 - **Repeat one** replays the current song until you turn it off or skip. Each full listen counts as a play.
 - **⋮** opens **Save to playlist** (one of your YouTube Music playlists, or a new private one), **Open in YouTube Music** and **Copy link**.
+- **Sleep timer** (in the ⋮ menu): stop after 15, 30, 45 or 60 minutes (with a gentle fade), or at the end of the current song (the next one is left ready to play). A ☾ badge shows the time left.
+- **Gapless playback and crossfade**: the next song loads in the background during the last ~25 seconds of the current one, so songs follow on with no gap. Set **Crossfade** in Settings → Playback to overlap and fade them instead. Not on iPhone or iPad, which don't let web pages change the volume.
+- **Even out loudness** (Settings → Playback, on by default): YouTube measures every song's loudness, and Deepcut turns loud songs down to YouTube's target level, as YouTube does. That matters more here, because Deepcut mixes old recordings with modern masters. Quiet songs are left alone. Not on iPhone or iPad.
+- **Continue on another device**: your queue and position are saved on the server as you listen. Open Deepcut on another device and it picks up where you left off. Reloading the page also resumes from the same spot.
+- **Cast**: a cast button appears next to ⋮ when your browser finds a Chromecast (Chrome) or an AirPlay device (Safari). On iPhone you can also use AirPlay from Control Center. While casting, songs change without crossfades. If you've set a password, cast devices get a key that unlocks the audio and nothing else. Open the app by IP address rather than `tower`, because a speaker may not know the `tower` name.
+- **If songs stop playing** (usually after YouTube changes something), a banner asks you to update the container. After three failures in a row Deepcut stops, rather than skipping through your whole queue.
+- **Finds** (Settings): songs from outside your library (artist catalogues, related artists, radio) that Deepcut played you and you went on to like or save, with **Save all to a playlist**.
 - In the Queue tab's search, a song result has three actions. Tap the song itself to start a session around it. **Play next** puts it at the top of the queue. **Add to queue** puts it after the other songs you've added, ahead of Deepcut's own picks. Songs you add stay when you Reshuffle or apply a new profile.
 
 ## Run it
@@ -136,6 +144,8 @@ If uploads won't play, paste fresh headers in Settings, or add a `cookies.txt`. 
 | Radio seeds per sync | 10 | Random library songs whose YT Music radio gets sampled |
 
 API calls are paced, and artist data is cached for 14 days, so syncing again is quick.
+
+**Sync automatically** (on by default) keeps things fresh without pressing anything: a library-only sync daily and a full sync weekly, in the background. If an automatic sync fails, for example because your headers expired, it waits 6 hours before trying again, and the error shows in Settings.
 
 ### Hiding AI music
 **Hide songs YouTube labels as AI-generated** is on by default. It uses the [label YouTube added in Oct 2026](https://blog.youtube/news-and-events/youtube-music-ai-labels/) for songs made primarily with generative AI. YouTube Music's own data doesn't include the label yet, but the YouTube watch page does, so Deepcut checks each song there just before it's queued. If a song is labelled, Deepcut picks another.

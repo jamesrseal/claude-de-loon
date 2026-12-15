@@ -132,11 +132,24 @@ def friendly_error(e: Exception) -> str:
 # sync
 # ---------------------------------------------------------------------------
 
+def due_sync(now: float, last: float | None, last_full: float | None, day: float = 86400) -> str | None:
+    """Which automatic sync is due: a full one weekly, a library-only one daily, else None."""
+    last_full = last_full or last  # installs from before we tracked full syncs separately
+    if not last_full or now - last_full >= 7 * day:
+        return "full"
+    if not last or now - last >= day:
+        return "library"
+    return None
+
+
 class Syncer:
     def __init__(self, db: DB, client_factory):
         self.db = db
         self.client_factory = client_factory
-        self.status = {"running": False, "stage": "idle", "error": None, "last": db.get("last_sync")}
+        self.status = {
+            "running": False, "stage": "idle", "error": None,
+            "last": db.get("last_sync"), "last_full": db.get("last_full_sync"),
+        }
         self._lock = threading.Lock()
 
     def start(self, settings: dict, full: bool = True) -> bool:
@@ -162,6 +175,9 @@ class Syncer:
                 self.collect_radio(yt, settings)
             self.status["last"] = time.time()
             self.db.put("last_sync", self.status["last"])
+            if full:
+                self.status["last_full"] = self.status["last"]
+                self.db.put("last_full_sync", self.status["last"])
             self._stage("done")
         except Exception as e:  # surface to UI
             log.exception("sync failed")

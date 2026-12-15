@@ -191,6 +191,7 @@ def test_old_databases_get_the_upload_column(tmp_path):
     db.upsert_track({"video_id": "v", "title": "T"}, upload=True)
     assert db.q("SELECT upload FROM tracks WHERE video_id='v'")[0]["upload"] == 1
     assert db.q("SELECT ai, ai_checked FROM tracks WHERE video_id='v'")[0]["ai"] is None
+    assert db.q("SELECT loudness, snoozed_until FROM tracks WHERE video_id='v'")[0]["loudness"] is None
 
 
 def test_upload_cookies_come_from_pasted_headers(tmp_path):
@@ -224,3 +225,23 @@ def test_hide_ai_skips_labelled_songs(world):
     p = normalize_profile({"mix": {"library": 100, "known_artists": 0, "new_artists": 0}, "artist_spacing": 0})
     assert lib not in {c.track["video_id"] for c in eng.candidates(p, hide_ai=True)}
     assert lib in {c.track["video_id"] for c in eng.candidates(p, hide_ai=False)}
+
+
+def test_due_sync_schedule():
+    from app.ytm import due_sync
+
+    day, now = 86400, 1_000_000_000
+    assert due_sync(now, None, None) == "full"  # never synced
+    assert due_sync(now, now - 3600, now - 3 * day) is None  # fresh
+    assert due_sync(now, now - 2 * day, now - 3 * day) == "library"  # daily library sync due
+    assert due_sync(now, now - 3600, now - 8 * day) == "full"  # weekly full sync due
+    assert due_sync(now, now - 3600, None) is None  # older installs: last sync stands in for a full one
+
+
+def test_snoozed_songs_stay_out_until_they_wake(world):
+    db, yt, eng = world
+    p = normalize_profile({"mix": {"library": 100, "known_artists": 0, "new_artists": 0}, "artist_spacing": 0})
+    vid = eng.candidates(p)[0].track["video_id"]
+    db.x("UPDATE tracks SET snoozed_until=? WHERE video_id=?", (time.time() + 3600, vid))
+    assert vid not in {c.track["video_id"] for c in eng.candidates(p)}
+    assert vid in {c.track["video_id"] for c in eng.candidates(p, now=time.time() + 7200)}

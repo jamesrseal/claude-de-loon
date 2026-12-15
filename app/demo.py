@@ -111,7 +111,10 @@ class FakeYTMusic:
         }
 
     def get_playlist(self, playlistId, limit=100, **_):
-        return {"tracks": self.catalog[playlistId.removeprefix("VL")][:limit]}
+        pid = playlistId.removeprefix("VL")
+        if pid in self._pls():  # one of your playlists
+            return {"tracks": [{"videoId": v} for v in self._pls()[pid]["items"]]}
+        return {"tracks": self.catalog[pid][: limit or None]}
 
     def get_watch_playlist(self, videoId=None, limit=25, radio=False, **_):
         src = next((aid for aid, s in self.catalog.items() if any(x["videoId"] == videoId for x in s)), None)

@@ -21,7 +21,7 @@ from starlette.concurrency import run_in_threadpool
 from . import ailabels, config
 from .db import DB, track_dict
 from .engine import PRESETS, Engine, normalize_profile
-from .stream import Resolver
+from .stream import Resolver, fetch_loudness
 from . import ytm
 from .ytm import Syncer, make_client
 
@@ -59,8 +59,40 @@ ai_labels = ailabels.AILabels(db, _fetch_ai_label)
 
 @asynccontextmanager
 async def lifespan(_app):
+    stop = threading.Event()
+    if not config.DEMO:
+        threading.Thread(target=_auto_sync_loop, args=(stop,), daemon=True, name="auto-sync").start()
     yield
+    stop.set()
     await http.aclose()
+
+
+def _auto_sync_loop(stop: threading.Event):
+    """Keep the library fresh without anyone pressing Sync: library daily, everything weekly."""
+    if stop.wait(120):  # let the server settle after a (re)start
+        return
+    while True:
+        try:
+            _auto_sync_tick()
+        except Exception:
+            log.warning("automatic sync check failed", exc_info=True)
+        if stop.wait(1800):
+            return
+
+
+def _auto_sync_tick(now: float | None = None) -> str | None:
+    """One check: start whichever sync is due. Returns "full", "library" or None."""
+    s = settings()
+    now = now or time.time()
+    recently_tried = now - (db.get("last_auto_attempt") or 0) < 6 * 3600  # don't hammer a failing sync
+    if not s["auto_sync"] or syncer.status["running"] or recently_tried or client() is None:
+        return None
+    kind = ytm.due_sync(now, db.get("last_sync"), db.get("last_full_sync"))
+    if kind:
+        db.put("last_auto_attempt", now)
+        log.info("automatic %s sync", kind)
+        syncer.start(s, full=kind == "full")
+    return kind
 
 
 app = FastAPI(title="Claude de Loon", docs_url=None, redoc_url=None, lifespan=lifespan)
@@ -73,6 +105,11 @@ def settings() -> dict:
 # ---------------------------------------------------------------------------
 # optional password (set DEEPCUT_PASSWORD) — worth it if this sits behind your reverse proxy
 # ---------------------------------------------------------------------------
+
+def _stream_key() -> str:
+    """Unlocks /api/stream only. Cast devices fetch audio themselves, without your login cookie."""
+    return hmac.new(config.SECRET.encode(), b"stream:" + config.PASSWORD.encode(), hashlib.sha256).hexdigest()[:32]
+
 
 def _token() -> str:
     return hmac.new(config.SECRET.encode(), config.PASSWORD.encode(), hashlib.sha256).hexdigest()
@@ -91,6 +128,8 @@ async def guard(request: Request, call_next):
         return await call_next(request)
     path = request.url.path.rstrip("/").rsplit("/", 1)[-1]
     if path in ("login", "manifest.webmanifest", "icon.svg", "favicon-32.png", "icon-180.png", "icon-192.png", "icon-512.png") or hmac.compare_digest(request.cookies.get("deepcut", ""), _token()):
+        return await call_next(request)
+    if "/api/stream/" in request.url.path and hmac.compare_digest(request.query_params.get("k", ""), _stream_key()):
         return await call_next(request)
     if "/api/" in request.url.path:
         return JSONResponse({"detail": "locked"}, status_code=401)
@@ -125,6 +164,7 @@ def status():
         "sync": syncer.status,
         "counts": dict(c),
         "settings": settings(),
+        "stream_key": _stream_key() if config.PASSWORD else "",
     }
 
 
@@ -363,25 +403,43 @@ def playlists_list():
 
 
 class PlaylistAddIn(BaseModel):
-    video_id: str
+    video_id: str | None = None
+    video_ids: list[str] = []
+
+    def ids(self) -> list[str]:
+        return list(dict.fromkeys(self.video_ids or ([self.video_id] if self.video_id else [])))
 
 
 @app.post("/api/playlists/{playlist_id}/add")
 def playlist_add(playlist_id: str, body: PlaylistAddIn):
     yt = _yt_or_400()
+    ids = body.ids()
+    if not ids:
+        raise HTTPException(400, "No songs to add.")
+    skipped = 0
+    if len(ids) > 1:  # adding many: leave out the ones already there instead of failing on them
+        try:
+            have = {t.get("videoId") for t in (yt.get_playlist(playlist_id, limit=None).get("tracks") or [])}
+        except Exception:
+            have = set()
+        skipped = sum(1 for v in ids if v in have)
+        ids = [v for v in ids if v not in have]
+        if not ids:
+            raise HTTPException(409, "They're all in that playlist already.")
     try:
-        r = yt.add_playlist_items(playlist_id, [body.video_id])
+        r = yt.add_playlist_items(playlist_id, ids)
     except Exception as e:
         log.warning("add to playlist failed: %s", e)
         raise HTTPException(502, "YouTube Music couldn't add it to that playlist.")
     if not (isinstance(r, dict) and "SUCCEEDED" in str(r.get("status", ""))):
         raise HTTPException(409, "YouTube Music didn't add it. It may already be in that playlist.")
-    return {"ok": True}
+    return {"ok": True, "added": len(ids), "skipped": skipped}
 
 
 class PlaylistNewIn(BaseModel):
     title: str
-    video_id: str
+    video_id: str | None = None
+    video_ids: list[str] = []
 
 
 @app.post("/api/playlists")
@@ -391,13 +449,84 @@ def playlist_new(body: PlaylistNewIn):
     if not title:
         raise HTTPException(400, "Give the playlist a name.")
     try:
-        pid = yt.create_playlist(title, "", video_ids=[body.video_id])  # private by default
+        ids = list(dict.fromkeys(body.video_ids or ([body.video_id] if body.video_id else [])))
+        pid = yt.create_playlist(title, "", video_ids=ids)  # private by default
     except Exception as e:
         log.warning("create playlist failed: %s", e)
         pid = None
     if not isinstance(pid, str):
         raise HTTPException(502, "YouTube Music couldn't create the playlist.")
     return {"id": pid, "title": title}
+
+
+class SnoozeIn(BaseModel):
+    video_id: str
+    days: float = 30  # 0 = wake it up now
+
+
+@app.post("/api/snooze")
+def snooze(body: SnoozeIn):
+    """'Not now': keep a song out of queues for a while, without the permanence of 👎."""
+    until = time.time() + body.days * 86400 if body.days > 0 else None
+    db.x("UPDATE tracks SET snoozed_until=? WHERE video_id=?", (until, body.video_id))
+    return {"ok": True, "until": until}
+
+
+@app.get("/api/snoozed")
+def snoozed():
+    rows = db.q(
+        "SELECT video_id, title, artist, snoozed_until FROM tracks WHERE snoozed_until>? ORDER BY snoozed_until",
+        (time.time(),),
+    )
+    return {"tracks": [dict(r) for r in rows]}
+
+
+@app.get("/api/session")
+def session_get():
+    """The queue and the song you're on, so another device can carry on where this one left off."""
+    return db.get("session") or {}
+
+
+@app.put("/api/session")
+async def session_put(request: Request):
+    raw = await request.body()
+    if len(raw) > 512_000:
+        raise HTTPException(413, "Session too large.")
+    data = json.loads(raw or b"{}")
+    data["saved"] = time.time()
+    db.put("session", data)
+    return {"saved": data["saved"]}
+
+
+@app.get("/api/finds")
+def finds():
+    """Songs Deepcut brought in from outside your library (artist catalogues, related artists,
+    radio) that you played here and then liked or saved."""
+    rows = db.q(
+        """SELECT t.video_id, t.title, t.artist, t.album, t.thumb, t.source, t.liked, t.in_library,
+                  MIN(p.ts) first_played, COUNT(p.id) plays
+           FROM tracks t JOIN plays p ON p.video_id=t.video_id AND p.imported=0
+           WHERE t.source IN ('artist','related','radio') AND t.upload=0
+             AND (t.liked=1 OR t.in_library=1 OR t.rating=1)
+           GROUP BY t.video_id ORDER BY first_played DESC LIMIT 300"""
+    )
+    return {"tracks": [dict(r) for r in rows]}
+
+
+@app.get("/api/loudness/{vid}")
+async def loudness(vid: str):
+    """How far above YouTube's loudness target a song is, so the player can turn it down."""
+    if config.DEMO:
+        return {"db": None}
+    row = db.q("SELECT loudness, upload FROM tracks WHERE video_id=?", (vid,))
+    if row and row[0]["loudness"] is not None:
+        return {"db": row[0]["loudness"]}
+    if row and row[0]["upload"]:
+        return {"db": None}  # private uploads can't be looked up anonymously
+    value = await run_in_threadpool(fetch_loudness, vid)
+    if value is not None:
+        db.x("UPDATE tracks SET loudness=? WHERE video_id=?", (value, vid))
+    return {"db": value}
 
 
 @app.put("/api/artist/{artist_id}/block")
@@ -489,6 +618,10 @@ def prefetch(vid: str):
         def warm():
             try:
                 resolver.resolve(vid, _is_upload(vid))
+                if not db.q("SELECT 1 FROM tracks WHERE video_id=? AND (loudness IS NOT NULL OR upload=1)", (vid,)):
+                    value = fetch_loudness(vid)
+                    if value is not None:
+                        db.x("UPDATE tracks SET loudness=? WHERE video_id=?", (value, vid))
             except Exception as e:
                 log.info("prefetch %s failed: %s", vid, e)
         threading.Thread(target=warm, daemon=True).start()

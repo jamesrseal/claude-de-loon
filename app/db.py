@@ -19,7 +19,9 @@ CREATE TABLE IF NOT EXISTS tracks(
   artist_rank INTEGER,                     -- position in artist's popularity list (0 = biggest hit)
   source TEXT, first_seen REAL, updated REAL,
   upload INTEGER NOT NULL DEFAULT 0,       -- 1 = your own upload (private; needs your cookies to play)
-  ai INTEGER, ai_checked REAL              -- YouTube's AI label: 1 yes, 0 no, NULL not checked yet
+  ai INTEGER, ai_checked REAL,            -- YouTube's AI label: 1 yes, 0 no, NULL not checked yet
+  loudness REAL,                           -- dB above YouTube's loudness target (NULL = not known yet)
+  snoozed_until REAL                       -- "not now": kept out of queues until this time
 );
 CREATE INDEX IF NOT EXISTS tracks_artist ON tracks(artist_id);
 
@@ -71,7 +73,7 @@ class DB:
         cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(tracks)")}
         if "upload" not in cols:
             self.conn.execute("ALTER TABLE tracks ADD COLUMN upload INTEGER NOT NULL DEFAULT 0")
-        for col, typ in (("ai", "INTEGER"), ("ai_checked", "REAL")):
+        for col, typ in (("ai", "INTEGER"), ("ai_checked", "REAL"), ("loudness", "REAL"), ("snoozed_until", "REAL")):
             if col not in cols:
                 self.conn.execute(f"ALTER TABLE tracks ADD COLUMN {col} {typ}")
 

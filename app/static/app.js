@@ -2,7 +2,9 @@
 (() => {
   "use strict";
   const $ = (s) => document.querySelector(s);
-  const audio = $("#audio");
+  // Two audio elements: `audio` is the one playing; `standby` quietly loads the next song.
+  let audio = $("#audio"), standby = $("#audio2");
+  const onAudio = (type, fn) => [$("#audio"), $("#audio2")].forEach((el) => el.addEventListener(type, (e) => { if (e.target === audio) fn(e); }));
 
   // Hints say what each control is, then what turning it up does.
   const FEATURES = {
@@ -38,12 +40,24 @@
     profiles: [], profile: null, active: null,
     queue: [], history: [], current: null, seed: null,
     started: 0, dirty: false, loadingQueue: false,
+    settings: { normalize_volume: true, crossfade: 0 }, streamKey: "", sleep: null, errStreak: 0, resumeAt: 0,
   };
   const store = {
     get(k, d) { try { const v = localStorage.getItem("dc:" + k); return v ? JSON.parse(v) : d; } catch { return d; } },
     set(k, v) { try { localStorage.setItem("dc:" + k, JSON.stringify(v)); } catch {} },
   };
-  const persist = () => store.set("session", { queue: S.queue, history: S.history.slice(-50), current: S.current, seed: S.seed });
+  const device = store.get("device", null) || (() => { const d = Math.random().toString(36).slice(2); store.set("device", d); return d; })();
+  let pushT;
+  function persist() {
+    const sess = {
+      queue: S.queue, history: S.history.slice(-50), current: S.current, seed: S.seed,
+      position: S.current && audio._vid === S.current.video_id ? audio.currentTime || 0 : S.resumeAt || 0,
+      updated: Date.now() / 1000, device,
+    };
+    store.set("session", sess);
+    clearTimeout(pushT); // also keep a copy on the server, so another device can carry on from here
+    pushT = setTimeout(() => api("session", sess, "PUT").catch(() => {}), 1500);
+  }
 
   // ---------------------------------------------------------------- helpers
   async function api(path, body, method) {
@@ -129,13 +143,61 @@
   $("#btnReroll").onclick = () => fill(15, true);
 
   // ---------------------------------------------------------------- playback
-  function play(t) {
+  // Gapless and crossfade: in a song's last ~25 s, `standby` loads the next one, so the change is
+  // instant, and with a crossfade both play while their volumes swap. iPhones and iPads keep to one
+  // element: they ignore page volume (so no fades) and are strict about starting players in the background.
+  const volWorks = (() => { const a = document.createElement("audio"); a.volume = 0.5; return a.volume === 0.5; })();
+  const streamUrl = (vid) => "api/stream/" + encodeURIComponent(vid) + (S.streamKey ? "?k=" + S.streamKey : "");
+  const canReuse = (t) => volWorks && !S.casting && standby._vid === t.video_id && !!standby.getAttribute("src");
+  function retire(el) { el.pause(); el._fade = 1; el._vid = null; el.removeAttribute("src"); el.load(); }
+  let fadeT = null, fadeEls = null;
+  function startFade(out, inn, secs) {
+    const t0 = performance.now(); fadeEls = [out, inn];
+    fadeT = setInterval(() => {
+      const k = Math.min(1, (performance.now() - t0) / (secs * 1000));
+      inn._fade = k; out._fade = 1 - k; applyVolume();
+      if (k >= 1) endFade();
+    }, 50);
+  }
+  function endFade() {
+    if (!fadeT) return;
+    clearInterval(fadeT); fadeT = null;
+    const [out, inn] = fadeEls; fadeEls = null;
+    inn._fade = 1; retire(out); applyVolume();
+  }
+  function play(t, { fade = 0, autoplay = true, at = 0 } = {}) {
     if (!t) return;
-    S.current = t; S.started = Date.now();
-    audio.src = "api/stream/" + encodeURIComponent(t.video_id);
-    audio.play().catch(() => {});
+    endFade();
+    const old = audio, reuse = canReuse(t);
+    if (reuse) { audio = standby; standby = old; }
+    else { audio.src = streamUrl(t.video_id); audio._vid = t.video_id; }
+    S.current = t; S.started = Date.now(); S.resumeAt = at;
+    if (reuse && fade > 0 && !old.paused) { audio._fade = 0; startFade(old, audio, fade); }
+    else { audio._fade = 1; if (reuse) retire(old); }
+    applyVolume();
+    if (autoplay) audio.play().catch(() => {});
+    loadLoudness(audio, t.video_id);
     renderNow(); renderQueue(); persist();
     fill().then(prefetchNext, prefetchNext);
+  }
+  function preloadNext(remaining) {
+    const n = S.queue[0];
+    if (!volWorks || S.casting || S.repeat || !n || standby._vid === n.video_id) return;
+    if (remaining > Math.max(25, (+S.settings.crossfade || 0) + 10)) return;
+    standby.src = streamUrl(n.video_id); standby._vid = n.video_id; standby._fade = 1;
+    standby.preload = "auto"; standby.load();
+    loadLoudness(standby, n.video_id);
+  }
+  // Even out loudness: YouTube publishes how far each song sits above its loudness target; turn loud
+  // ones down by that much (quiet ones are left alone, as YouTube does).
+  async function loadLoudness(el, vid) {
+    if (el._normFor === vid) return;
+    el._normFor = vid; el._norm = 1; applyVolume();
+    if (!volWorks) return;
+    try {
+      const r = await api("loudness/" + encodeURIComponent(vid));
+      if (el._normFor === vid && r.db > 0) { el._norm = Math.pow(10, -r.db / 20); applyVolume(); }
+    } catch {}
   }
   function prefetchNext() {
     const n = S.queue[0];
@@ -153,6 +215,12 @@
   }
   async function next(byUser = true) {
     finish(byUser);
+    if (!S.queue.length) await fill(1);
+    play(S.queue.shift());
+  }
+  async function skipQuietly() { // move on without counting a play or a skip (used by snooze)
+    if (S.current) S.history.push(S.current);
+    S.current = null;
     if (!S.queue.length) await fill(1);
     play(S.queue.shift());
   }
@@ -257,9 +325,11 @@
     });
   }
 
-  audio.addEventListener("play", () => document.body.classList.add("playing"));
-  audio.addEventListener("pause", () => document.body.classList.remove("playing"));
-  audio.addEventListener("ended", () => {
+  onAudio("play", () => document.body.classList.add("playing"));
+  onAudio("pause", () => { document.body.classList.remove("playing"); if (S.current && !fadeT) persist(); }); // save the exact position
+  onAudio("playing", () => { S.errStreak = 0; $("#playBanner").hidden = true; });
+  onAudio("loadedmetadata", () => { if (S.resumeAt) { audio.currentTime = S.resumeAt; S.resumeAt = 0; } });
+  onAudio("ended", () => {
     if (S.repeat && S.current) {
       // Repeat one: count the full listen, then go round again.
       const d = audio.duration && isFinite(audio.duration) ? audio.duration : S.current.duration || 0;
@@ -267,18 +337,43 @@
       audio.currentTime = 0; audio.play().catch(() => {});
       return;
     }
+    if (S.sleep && S.sleep.endOfSong) { // sleep timer: stop here, with the next song ready to go
+      S.sleep = null; renderSleep(); finish(false);
+      const t = S.queue.shift();
+      if (t) play(t, { autoplay: false });
+      toast("Sleep timer: stopped at the end of the song");
+      return;
+    }
     next(false);
   });
-  audio.addEventListener("error", () => {
-    if (!S.current) return;
-    toast(`Couldn't play “${S.current.title}” — skipping`);
-    const t = S.current; S.current = null;
-    setTimeout(() => { if (!S.current) { S.history.push(t); play(S.queue.shift()); } }, 1200);
+  onAudio("error", () => {
+    if (!S.current || !audio.getAttribute("src")) return;
+    const t = S.current; S.current = null; S.history.push(t);
+    S.errStreak++;
+    if (S.errStreak >= 2) $("#playBanner").hidden = false; // likely YouTube changed something, not this one song
+    if (S.errStreak >= 3) { // stop rather than burn through the whole queue
+      S.current = S.queue.shift() || null; renderNow(); renderQueue();
+      toast("Stopped: several songs in a row wouldn't play");
+      return;
+    }
+    toast(`Couldn't play “${t.title}” — skipping`);
+    setTimeout(() => { if (!S.current) play(S.queue.shift()); }, 1200);
   });
+  $("#playBannerX").onclick = () => { $("#playBanner").hidden = true; };
   let seeking = false;
   const seek = $("#seek");
-  audio.addEventListener("timeupdate", () => {
+  let lastSave = 0;
+  onAudio("timeupdate", () => {
     const d = audio.duration && isFinite(audio.duration) ? audio.duration : (S.current && S.current.duration) || 0;
+    const remaining = d ? d - audio.currentTime : Infinity;
+    preloadNext(remaining);
+    const cf = +S.settings.crossfade || 0;
+    if (cf > 0 && !fadeT && !S.repeat && !(S.sleep && S.sleep.endOfSong) && !audio.paused && remaining <= cf
+        && S.queue[0] && canReuse(S.queue[0]) && standby.readyState >= 3) {
+      finish(false); play(S.queue.shift(), { fade: cf }); return;
+    }
+    checkSleep();
+    if (Date.now() - lastSave > 15000) { lastSave = Date.now(); persist(); } // remember the position
     $("#tCur").textContent = fmt(audio.currentTime);
     $("#tDur").textContent = fmt(d);
     if (!seeking && d) { seek.value = (1000 * audio.currentTime) / d; seek.style.setProperty("--p", seek.value / 10 + "%"); }
@@ -286,16 +381,32 @@
       try { navigator.mediaSession.setPositionState({ duration: d, position: Math.min(audio.currentTime, d), playbackRate: 1 }); } catch {}
     }
   });
-  seek.addEventListener("input", () => { seeking = true; seek.style.setProperty("--p", seek.value / 10 + "%"); });
-  seek.addEventListener("change", () => { const d = audio.duration; if (d) audio.currentTime = (seek.value / 1000) * d; seeking = false; });
+  // While dragging, a bubble above the handle shows the time you'd land on.
+  const seekTip = $("#seekTip");
+  const hideSeekTip = () => { seekTip.hidden = true; };
+  seek.addEventListener("input", () => {
+    seeking = true;
+    const p = seek.value / 10;
+    seek.style.setProperty("--p", p + "%");
+    const d = audio.duration && isFinite(audio.duration) ? audio.duration : (S.current && S.current.duration) || 0;
+    if (!d) return hideSeekTip();
+    seekTip.textContent = fmt((seek.value / 1000) * d);
+    seekTip.style.left = `calc(${p}% + ${7 - 0.14 * p}px)`; // follow the 14px handle's centre
+    seekTip.hidden = false;
+  });
+  seek.addEventListener("change", () => { const d = audio.duration; if (d) audio.currentTime = (seek.value / 1000) * d; seeking = false; hideSeekTip(); });
+  ["pointerup", "pointercancel", "blur"].forEach((ev) => seek.addEventListener(ev, hideSeekTip));
 
   // Volume. iPhones and iPads ignore page volume (only the hardware buttons work), so hide it there.
-  const volWorks = (() => { const a = document.createElement("audio"); a.volume = 0.5; return a.volume === 0.5; })();
   const vol = $("#vol");
+  // squared, so the slider feels even to the ear; times the song's loudness correction and any fade
+  const volFor = (el) => (+vol.value / 100) ** 2 * (S.settings.normalize_volume ? el._norm ?? 1 : 1) * (el._fade ?? 1);
   function applyVolume() {
     const v = +vol.value;
-    audio.volume = (v / 100) ** 2; // squared, so the slider feels even to the ear
-    audio.muted = !!S.muted;
+    for (const el of [audio, standby]) {
+      if (volWorks) el.volume = Math.max(0, Math.min(1, volFor(el)));
+      el.muted = !!S.muted;
+    }
     vol.style.setProperty("--p", (S.muted ? 0 : v) + "%");
     const off = S.muted || v === 0;
     $("#btnMute").classList.toggle("muted", off);
@@ -325,8 +436,9 @@
   $("#btnPlay").onclick = async () => {
     if (!S.current) { await fill(1); return play(S.queue.shift()); }
     if (audio.paused) {
-      if (!audio.src) play(S.current); else audio.play();
-    } else audio.pause();
+      if (!audio.getAttribute("src") || audio._vid !== S.current.video_id) play(S.current, { at: S.resumeAt || 0 });
+      else audio.play();
+    } else { endFade(); audio.pause(); }
   };
   $("#btnNext").onclick = () => next(true);
   $("#btnPrev").onclick = prev;
@@ -355,7 +467,7 @@
   if ("mediaSession" in navigator) {
     const ms = navigator.mediaSession;
     ms.setActionHandler("play", () => audio.play());
-    ms.setActionHandler("pause", () => audio.pause());
+    ms.setActionHandler("pause", () => { endFade(); audio.pause(); });
     ms.setActionHandler("nexttrack", () => next(true));
     ms.setActionHandler("previoustrack", prev);
     try { ms.setActionHandler("seekto", (e) => { audio.currentTime = e.seekTime; }); } catch {}
@@ -399,6 +511,8 @@
     openSheet(`
       <h4>${esc(t.title)} · ${esc(t.artist || "")}</h4>
       <button class="item" data-act="playlist">＋ Save to playlist…</button>
+      <button class="item" data-act="snooze">◔ Not now: snooze for a month</button>
+      <button class="item" data-act="sleep">☾ Sleep timer…${S.sleep ? `<small>${sleepLabel()}</small>` : ""}</button>
       <a class="item" href="${ytmUrl(t)}" target="_blank" rel="noopener" data-act="open">↗ Open in YouTube Music</a>
       <button class="item" data-act="copy">⧉ Copy link</button>`);
     $("#sheetBody").onclick = async (e) => {
@@ -408,16 +522,62 @@
         toast((await copyText(ytmUrl(t))) ? "Link copied" : "Couldn't copy — " + ytmUrl(t));
         sheet.close();
       }
-      if (el.dataset.act === "playlist") playlistPicker(t);
+      if (el.dataset.act === "playlist") playlistPicker(`“${t.title}”`, [t.video_id]);
+      if (el.dataset.act === "sleep") sleepMenu();
+      if (el.dataset.act === "snooze") {
+        try {
+          await api("snooze", { video_id: t.video_id, days: 30 });
+          sheet.close(); toast(`Snoozed “${t.title}” for a month`);
+          if (S.current && S.current.video_id === t.video_id) skipQuietly();
+        } catch (err) { toast(err.message); }
+      }
     };
   }
 
-  async function playlistPicker(t) {
-    openSheet(`<h4>Save “${esc(t.title)}” to…</h4><p class="desc sheet-note">Loading your playlists…</p>`);
+  // ---------------------------------------------------------------- sleep timer
+  const minsLeft = () => Math.max(1, Math.ceil((S.sleep.until - Date.now()) / 60000));
+  const sleepLabel = () => (!S.sleep ? "" : S.sleep.endOfSong ? "end of this song" : `${minsLeft()} min left`);
+  function renderSleep() {
+    const b = $("#sleepBadge");
+    b.hidden = !S.sleep;
+    b.textContent = S.sleep ? "☾ " + (S.sleep.endOfSong ? "end" : minsLeft() + "m") : "";
+  }
+  function sleepMenu() {
+    const opts = [[15, "15 minutes"], [30, "30 minutes"], [45, "45 minutes"], [60, "1 hour"], ["end", "End of this song"]];
+    openSheet(`<h4>Sleep timer${S.sleep ? " · " + sleepLabel() : ""}</h4>
+      ${opts.map(([v, l]) => `<button class="item" data-sleep="${v}">${l}</button>`).join("")}
+      ${S.sleep ? `<button class="item" data-sleep="off">Turn off</button>` : ""}`);
+    $("#sheetBody").onclick = (e) => {
+      const b = e.target.closest("[data-sleep]"); if (!b) return;
+      const v = b.dataset.sleep;
+      S.sleep = v === "off" ? null : v === "end" ? { endOfSong: true } : { until: Date.now() + v * 60000 };
+      renderSleep(); sheet.close();
+      toast(S.sleep ? "Sleep timer: " + sleepLabel() : "Sleep timer off");
+    };
+  }
+  function checkSleep() { // runs on a timer and on every timeupdate (timers can stall while a phone is locked)
+    if (!S.sleep || !S.sleep.until) return;
+    if (Date.now() >= S.sleep.until) { S.sleep = null; fadeOutAndPause(); toast("Sleep timer: paused"); }
+    renderSleep();
+  }
+  setInterval(checkSleep, 5000);
+  function fadeOutAndPause() { // a gentle 6-second fade, then pause
+    endFade();
+    if (!volWorks) { audio.pause(); return; }
+    const el = audio, t0 = performance.now();
+    const iv = setInterval(() => {
+      const k = Math.min(1, (performance.now() - t0) / 6000);
+      el._fade = 1 - k; applyVolume();
+      if (k >= 1) { clearInterval(iv); el.pause(); el._fade = 1; applyVolume(); }
+    }, 100);
+  }
+
+  async function playlistPicker(label, ids) { // label: what's being saved, e.g. “Song title” or “12 finds”
+    openSheet(`<h4>Save ${esc(label)} to…</h4><p class="desc sheet-note">Loading your playlists…</p>`);
     let pls;
     try { pls = (await api("playlists")).playlists; }
     catch (e) { openSheet(`<h4>Save to playlist</h4><p class="desc sheet-note">${esc(e.message)}</p>`); return; }
-    openSheet(`<h4>Save “${esc(t.title)}” to…</h4>
+    openSheet(`<h4>Save ${esc(label)} to…</h4>
       <button class="item" data-new="1">＋ New playlist…</button>
       ${pls.map((p) => `<button class="item" data-pl="${esc(p.id)}" data-title="${esc(p.title)}">${esc(p.title)}${p.count != null ? `<small>${esc(p.count)}</small>` : ""}</button>`).join("")}`);
     $("#sheetBody").onclick = async (e) => {
@@ -425,11 +585,12 @@
       try {
         if (b.dataset.new) {
           const name = prompt("Name for the new playlist:", ""); if (!name || !name.trim()) return;
-          const r = await api("playlists", { title: name.trim(), video_id: t.video_id });
+          const r = await api("playlists", { title: name.trim(), video_ids: ids });
           toast(`Saved to new playlist “${r.title}”`);
         } else {
-          await api(`playlists/${encodeURIComponent(b.dataset.pl)}/add`, { video_id: t.video_id });
-          toast(`Saved to “${b.dataset.title}”`);
+          const r = await api(`playlists/${encodeURIComponent(b.dataset.pl)}/add`, { video_ids: ids });
+          toast(ids.length === 1 ? `Saved to “${b.dataset.title}”`
+            : `Added ${r.added} to “${b.dataset.title}”` + (r.skipped ? ` (${r.skipped} already there)` : ""));
         }
         sheet.close();
       } catch (err) { toast(err.message); }
@@ -569,6 +730,7 @@
   let pollT;
   async function refreshSettings() {
     const st = await api("status");
+    S.settings = st.settings; S.streamKey = st.stream_key || "";
     const c = st.counts;
     $("#connStatus").innerHTML = st.demo ? "Demo mode — a made-up account so you can try things out."
       : st.connected ? "Connected." : "Not connected yet.";
@@ -587,7 +749,7 @@
       ss.appendChild(d);
     }
     const aiLab = "Hide songs YouTube labels as AI-generated" + (st.counts.ai_hidden ? ` (${st.counts.ai_hidden.toLocaleString()} hidden so far)` : "");
-    for (const [k, lab] of [["hide_ai", aiLab], ["sync_ratings", "Thumbs up/down also likes/dislikes in YouTube Music"], ["report_history", "Add plays to my YouTube Music history"]]) {
+    for (const [k, lab] of [["auto_sync", "Sync automatically: your library daily, everything weekly"], ["hide_ai", aiLab], ["sync_ratings", "Thumbs up/down also likes/dislikes in YouTube Music"], ["report_history", "Add plays to my YouTube Music history"]]) {
       const d = document.createElement("label"); d.className = "toggle";
       d.innerHTML = `<input type="checkbox" ${st.settings[k] ? "checked" : ""}><span>${lab}</span>`;
       d.querySelector("input").onchange = async (e) => {
@@ -596,6 +758,7 @@
       };
       ss.appendChild(d);
     }
+    renderPlaybackSettings(st.settings);
     const s = await api("stats");
     const pct = s.library ? Math.round((100 * s.never_played) / s.library) : 0;
     $("#stats").innerHTML = `
@@ -605,9 +768,55 @@
       <div class="stat"><b>${s.top_artists_30d.length}</b><span>artists, last 30 days</span></div>
       <div class="wide">${s.top_artists_30d.length ? "Most played lately: " + s.top_artists_30d.map((a) => `${esc(a.name)} (${a.n})`).join(", ") : ""}</div>`;
     $("#blocked").innerHTML = s.blocked.length ? s.blocked.map((a) => `<button class="ghost sm" data-unblock="${esc(a.id)}">${esc(a.name || a.id)} ✕</button>`).join(" ") : "None";
+    const [fd, sz] = await Promise.all([api("finds"), api("snoozed")]);
+    S.finds = fd.tracks;
+    $("#finds").innerHTML = fd.tracks.slice(0, 50).map((t, i) => `<li>${thumbHtml(t)}
+      <div class="tt"><div class="t1">${esc(t.title)}</div><div class="t2">${esc(t.artist)}</div>
+      <div class="t3">${FOUND_VIA[t.source] || ""} · first played ${new Date(t.first_played * 1000).toLocaleDateString()}</div></div>
+      <button class="ghost sm" data-findnext="${i}">Play next</button></li>`).join("")
+      + (fd.tracks.length > 50 ? `<p class="desc">…and ${fd.tracks.length - 50} more.</p>` : "")
+      || `<p class="desc">None yet. Like or save a song Deepcut found for you and it'll show up here.</p>`;
+    $("#btnFindsPlaylist").hidden = !fd.tracks.length;
+    $("#snoozed").innerHTML = sz.tracks.length
+      ? sz.tracks.map((t) => `<button class="ghost sm" data-wake="${esc(t.video_id)}" title="Snoozed until ${new Date(t.snoozed_until * 1000).toLocaleDateString()}">${esc(t.title)}${t.artist ? " · " + esc(t.artist) : ""} ✕</button>`).join(" ")
+      : "None";
     clearTimeout(pollT);
     if (sy.running) pollT = setTimeout(refreshSettings, 2000);
   }
+  const FOUND_VIA = { artist: "From your artists' catalogues", related: "From a related artist", radio: "From YT Music radio" };
+  function renderPlaybackSettings(st) {
+    const pb = $("#playbackSettings"); pb.innerHTML = "";
+    const norm = document.createElement("label"); norm.className = "toggle";
+    norm.innerHTML = `<input type="checkbox" ${st.normalize_volume ? "checked" : ""} ${volWorks ? "" : "disabled"}>
+      <span>Even out loudness: turn loud songs down to YouTube's target level${volWorks ? "" : " (not available on iPhone and iPad)"}</span>`;
+    norm.querySelector("input").onchange = async (e) => {
+      await api("settings", { normalize_volume: e.target.checked }, "PUT");
+      S.settings.normalize_volume = e.target.checked; applyVolume();
+    };
+    pb.appendChild(norm);
+    const cf = document.createElement("label"); cf.className = "num";
+    cf.innerHTML = `<span>Crossfade (seconds)<small class="hint">${volWorks
+      ? "0 = gapless, songs follow on with no gap. Higher = songs overlap and fade into each other for longer"
+      : "Not available on iPhone and iPad, which don't let web pages change the volume"}</small></span>
+      <input type="number" min="0" max="12" value="${st.crossfade}" ${volWorks ? "" : "disabled"}>`;
+    cf.querySelector("input").onchange = async (e) => {
+      const v = Math.max(0, Math.min(12, Math.round(+e.target.value || 0)));
+      e.target.value = v;
+      await api("settings", { crossfade: v }, "PUT");
+      S.settings.crossfade = v;
+    };
+    pb.appendChild(cf);
+  }
+  $("#finds").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-findnext]"); if (!b) return;
+    enqueue(S.finds[+b.dataset.findnext], true);
+  });
+  $("#btnFindsPlaylist").onclick = () => playlistPicker(`${S.finds.length} finds`, S.finds.map((t) => t.video_id));
+  $("#snoozed").addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-wake]"); if (!b) return;
+    await api("snooze", { video_id: b.dataset.wake, days: 0 });
+    toast("Unsnoozed"); refreshSettings();
+  });
   $("#blocked").addEventListener("click", async (e) => {
     const b = e.target.closest("[data-unblock]"); if (!b) return;
     await api(`artist/${encodeURIComponent(b.dataset.unblock)}/block`, { blocked: false }, "PUT");
@@ -620,6 +829,51 @@
   $("#btnSync").onclick = async () => { await api("sync", { full: true }); refreshSettings(); };
   $("#btnSyncLib").onclick = async () => { await api("sync", { full: false }); refreshSettings(); };
 
+  // ---------------------------------------------------------------- continue on another device
+  // Every change is also saved on the server. When this device is idle and another one has moved on
+  // since, take over its queue and position.
+  async function adoptRemoteSession() {
+    try {
+      const r = await api("session");
+      const local = store.get("session", null) || {};
+      if (!r.saved || r.device === device || r.saved <= (local.updated || 0) + 5 || !audio.paused) return;
+      if (!r.current && !(r.queue || []).length) return;
+      S.queue = r.queue || []; S.history = r.history || []; S.current = r.current || null; S.seed = r.seed || null;
+      S.resumeAt = r.position || 0;
+      store.set("session", { ...r, updated: r.saved, device });
+      renderNow(); renderQueue();
+      toast("Picked up where you left off on your other device");
+    } catch {}
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") { if (audio.paused) adoptRemoteSession(); }
+    else if (S.current) persist(); // leaving the tab: save where we are
+  });
+
+  // ---------------------------------------------------------------- cast
+  // Chrome's Remote Playback (Chromecast and similar) or Safari's AirPlay picker. The button only
+  // appears when the browser finds a device. While casting, songs play on one element (no crossfade).
+  const castSeen = new Set();
+  const showCast = () => { $("#btnCast").hidden = !castSeen.size; };
+  for (const el of [$("#audio"), $("#audio2")]) {
+    if (el.remote && el.remote.watchAvailability) {
+      el.remote.watchAvailability((a) => { a ? castSeen.add(el) : castSeen.delete(el); showCast(); }).catch(() => {});
+      el.remote.addEventListener("connect", () => { S.casting = true; endFade(); $("#btnCast").classList.add("on"); });
+      el.remote.addEventListener("disconnect", () => { S.casting = false; $("#btnCast").classList.remove("on"); });
+    } else if (window.WebKitPlaybackTargetAvailabilityEvent) {
+      el.addEventListener("webkitplaybacktargetavailabilitychanged", (e) => { e.availability === "available" ? castSeen.add(el) : castSeen.delete(el); showCast(); });
+      el.addEventListener("webkitcurrentplaybacktargetiswirelesschanged", () => {
+        S.casting = !!el.webkitCurrentPlaybackTargetIsWireless; $("#btnCast").classList.toggle("on", S.casting);
+      });
+    }
+  }
+  $("#btnCast").onclick = () => {
+    if (!audio.getAttribute("src")) return toast("Start a song first, then pick a device");
+    if (audio.remote && audio.remote.prompt) {
+      audio.remote.prompt().catch((e) => { if (e.name !== "AbortError" && e.name !== "NotAllowedError") toast("Couldn't start casting: " + e.message); });
+    } else if (audio.webkitShowPlaybackTargetPicker) audio.webkitShowPlaybackTargetPicker();
+  };
+
   // ---------------------------------------------------------------- boot
   (async function boot() {
     try {
@@ -628,9 +882,12 @@
       if (saved && S.profiles.some((p) => p.name === saved.name)) { S.profile = saved; $("#profileChip").textContent = saved.name; }
       else selectProfile(S.active);
       const sess = store.get("session", null);
-      if (sess) { S.queue = sess.queue || []; S.history = sess.history || []; S.current = sess.current; S.seed = sess.seed; }
-      renderNow(); renderQueue();
+      if (sess) { S.queue = sess.queue || []; S.history = sess.history || []; S.current = sess.current; S.seed = sess.seed; S.resumeAt = sess.position || 0; }
+      renderNow(); renderQueue(); renderSleep();
       const st = await api("status");
+      S.settings = st.settings; S.streamKey = st.stream_key || "";
+      applyVolume();
+      await adoptRemoteSession();
       if (!st.connected) { go("settings"); return; }
       if (!st.counts.total && !st.sync.running) { toast("First sync — pulling your library…"); await api("sync", { full: true }); go("settings"); return; }
       fill();

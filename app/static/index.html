@@ -22,6 +22,10 @@
   <main>
     <!-- NOW PLAYING -->
     <section id="view-now" class="view active">
+      <div class="banner" id="playBanner" role="alert" hidden>
+        <span>Songs aren't playing. YouTube may have changed something: update the container (on Unraid: <b>Docker</b> → the container → <b>Update</b>), then press play.</span>
+        <button id="playBannerX" aria-label="Dismiss">✕</button>
+      </div>
       <div class="art-wrap">
         <div class="flip" id="flip">
           <div class="flip-inner">
@@ -37,6 +41,7 @@
         <p id="why" class="why"></p>
       </div>
       <div class="progress">
+        <div class="seek-tip" id="seekTip" aria-hidden="true" hidden></div>
         <input type="range" id="seek" min="0" max="1000" value="0" aria-label="Seek">
         <div class="times"><span id="tCur">0:00</span><span id="tDur">0:00</span></div>
       </div>
@@ -69,6 +74,10 @@
           </button>
           <input type="range" id="vol" min="0" max="100" value="100" aria-label="Volume" title="Volume">
         </div>
+        <span class="sleep-badge" id="sleepBadge" hidden></span>
+        <button class="ic sm" id="btnCast" aria-label="Play on another device" title="Play on another device" hidden>
+          <svg viewBox="0 0 24 24"><path d="M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6M2 12a9 9 0 0 1 8 8M2 16a5 5 0 0 1 4 4M2 20h.01"/></svg>
+        </button>
         <button class="ic sm" id="btnMore" aria-label="More options" aria-haspopup="dialog">
           <svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="12" cy="19" r="1.3"/></svg>
         </button>
@@ -147,13 +156,30 @@
       </div>
 
       <div class="card">
+        <h3>Playback</h3>
+        <div id="playbackSettings"></div>
+      </div>
+
+      <div class="card">
         <h3>Your listening</h3>
         <div id="stats" class="stats"></div>
       </div>
 
       <div class="card">
+        <h3>Finds</h3>
+        <p class="desc">Songs from outside your library that Deepcut played you, and you went on to like or save.</p>
+        <div class="btns"><button class="ghost sm" id="btnFindsPlaylist" hidden>＋ Save all to a playlist…</button></div>
+        <ol id="finds" class="tracks"></ol>
+      </div>
+
+      <div class="card">
         <h3>Blocked artists</h3>
         <div id="blocked" class="desc">None</div>
+      </div>
+
+      <div class="card">
+        <h3>Snoozed songs</h3>
+        <div id="snoozed" class="desc">None</div>
       </div>
     </section>
   </main>
@@ -168,6 +194,7 @@
   <dialog id="sheet" class="sheet"><div id="sheetBody"></div></dialog>
   <div id="toast" class="toast"></div>
   <audio id="audio" preload="auto"></audio>
+  <audio id="audio2" preload="auto"></audio><!-- loads the next song, for gapless playback and crossfades -->
   <script src="static/app.js"></script>
 </body>
 </html>

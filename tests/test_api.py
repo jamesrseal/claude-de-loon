@@ -170,9 +170,72 @@ def test_save_to_playlist():
     pls = c.get("/api/playlists").json()["playlists"]
     assert pls and "LM" not in {p["id"] for p in pls}  # Liked Music is 👍's job
     pid = pls[0]["id"]
-    assert c.post(f"/api/playlists/{pid}/add", json={"video_id": "demo000001"}).json() == {"ok": True}
+    assert c.post(f"/api/playlists/{pid}/add", json={"video_id": "demo000001"}).json()["added"] == 1
     again = c.post(f"/api/playlists/{pid}/add", json={"video_id": "demo000001"})
     assert again.status_code == 409 and "already" in again.json()["detail"]
     r = c.post("/api/playlists", json={"title": "  Finds  ", "video_id": "demo000002"}).json()
     assert r["title"] == "Finds" and r["id"] in {p["id"] for p in c.get("/api/playlists").json()["playlists"]}
     assert c.post("/api/playlists", json={"title": " ", "video_id": "demo000002"}).status_code == 400
+
+
+def test_snooze_session_finds_and_bulk_playlist():
+    _sync()
+    lib = {"name": "x", "mix": {"library": 100, "known_artists": 0, "new_artists": 0}, "artist_spacing": 0, "cooldown_hours": 0}
+    vid = c.post("/api/queue", json={"profile": lib, "n": 1}).json()["queue"][0]["video_id"]
+
+    # snooze: out of every queue, listed, and undoable
+    assert c.post("/api/snooze", json={"video_id": vid, "days": 30}).json()["until"]
+    assert vid in {t["video_id"] for t in c.get("/api/snoozed").json()["tracks"]}
+    for _ in range(3):
+        assert vid not in {t["video_id"] for t in c.post("/api/queue", json={"profile": lib, "n": 100}).json()["queue"]}
+    c.post("/api/snooze", json={"video_id": vid, "days": 0})
+    assert vid not in {t["video_id"] for t in c.get("/api/snoozed").json()["tracks"]}
+
+    # session round-trips with a server timestamp
+    saved = c.put("/api/session", json={"current": {"video_id": vid}, "position": 42.5, "queue": []}).json()["saved"]
+    got = c.get("/api/session").json()
+    assert got["current"]["video_id"] == vid and got["position"] == 42.5 and got["saved"] == saved
+
+    # finds: a new-artist song you played here and then liked
+    new = {"name": "x", "mix": {"library": 0, "known_artists": 0, "new_artists": 100}}
+    t = c.post("/api/queue", json={"profile": new, "n": 1}).json()["queue"][0]
+    assert t["video_id"] not in {f["video_id"] for f in c.get("/api/finds").json()["tracks"]}
+    c.post("/api/event", json={"video_id": t["video_id"], "listened": 200, "duration": 210, "skipped": False})
+    c.post("/api/rate", json={"video_id": t["video_id"], "rating": 1})
+    assert t["video_id"] in {f["video_id"] for f in c.get("/api/finds").json()["tracks"]}
+
+    # bulk add skips what's already in the playlist
+    pid = c.get("/api/playlists").json()["playlists"][1]["id"]
+    assert c.post(f"/api/playlists/{pid}/add", json={"video_id": "demo000010"}).json()["ok"]
+    r = c.post(f"/api/playlists/{pid}/add", json={"video_ids": ["demo000010", "demo000011", "demo000012"]}).json()
+    assert r == {"ok": True, "added": 2, "skipped": 1}
+    assert c.post(f"/api/playlists/{pid}/add", json={"video_ids": ["demo000011", "demo000012"]}).status_code == 409
+
+
+def test_stream_key_unlocks_audio_only(monkeypatch):
+    monkeypatch.setattr(main.config, "PASSWORD", "pw")
+    key = c.get("/api/status").status_code  # locked without the cookie
+    assert key == 401
+    k = main._stream_key()
+    assert c.get(f"/api/stream/demo000001?k={k}").status_code == 200
+    assert c.get("/api/stream/demo000001?k=wrong").status_code == 401
+    assert c.get(f"/api/status?k={k}").status_code == 401  # the key opens audio, nothing else
+
+
+def test_auto_sync_starts_what_is_due_and_backs_off():
+    _sync()  # a full sync just finished
+    now = time.time()
+    main.db.put("last_auto_attempt", 0)
+    assert main._auto_sync_tick(now) is None  # nothing due yet
+    assert main._auto_sync_tick(now + 2 * 86400) == "library"  # a day later: library sync
+    for _ in range(200):
+        if not main.syncer.status["running"]:
+            break
+        time.sleep(0.05)
+    assert main._auto_sync_tick(now + 2 * 86400 + 60) is None  # just tried: wait 6 hours
+    main.db.put("last_auto_attempt", 0)
+    c.put("/api/settings", json={"auto_sync": False})
+    try:
+        assert main._auto_sync_tick(now + 30 * 86400) is None  # switched off
+    finally:
+        c.put("/api/settings", json={"auto_sync": True})
