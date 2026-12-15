@@ -1,0 +1,125 @@
+"""A fake YouTube Music account (DEEPCUT_DEMO=1) so the app can be tried and tested offline.
+
+It mimics the shapes ytmusicapi returns for the handful of calls Deepcut makes.
+"""
+
+import io
+import math
+import random
+import struct
+import wave
+
+ADJ = "Velvet Paper Copper Hollow Neon Quiet Static Golden Lunar Rust Glass Wild Northern Pale Electric Slow Silver Marble Faded Distant".split()
+NOUN = "Lanterns Harbor Wolves Arcade Orchard Signal Comets Tides Engines Parade Ghosts Rivers Cassettes Pilots Gardens Satellites Motels Canyons Ferns Choir".split()
+WORDS = "summer night drive heart fire rain city light dream ocean ghost gold blue river stars echo wire honey dust shadow morning fever kingdom".split()
+
+
+def _title(r):
+    w = r.sample(WORDS, r.choice([1, 2, 2, 3]))
+    return " ".join(x.capitalize() for x in w)
+
+
+class FakeYTMusic:
+    def __init__(self, seed=7):
+        r = random.Random(seed)
+        names = set()
+        while len(names) < 60:
+            names.add(f"{r.choice(['The ', ''])}{r.choice(ADJ)} {r.choice(NOUN)}")
+        self.artists = [{"id": f"UCdemo{i:03d}", "name": n} for i, n in enumerate(sorted(names))]
+        self.catalog = {}
+        vid = 0
+        for a in self.artists:
+            songs = []
+            for k in range(r.randint(12, 40)):
+                vid += 1
+                album = f"{_title(r)}"
+                songs.append({
+                    "videoId": f"demo{vid:06d}",
+                    "title": _title(r),
+                    "artists": [{"name": a["name"], "id": a["id"]}],
+                    "album": {"name": album, "id": None},
+                    "duration_seconds": r.randint(130, 360),
+                    "thumbnails": [],
+                    "likeStatus": "INDIFFERENT",
+                })
+            self.catalog[a["id"]] = songs
+        lib_artists = self.artists[:18]
+        self.lib_artist_ids = {a["id"] for a in lib_artists}
+        self.library, self.liked = [], []
+        for a in lib_artists:
+            songs = self.catalog[a["id"]]
+            # libraries skew to the hits: take mostly from the top of each catalogue
+            n = r.randint(4, 14)
+            picks = sorted(set(min(len(songs) - 1, int(r.expovariate(1 / 6))) for _ in range(n)))
+            for i in picks:
+                s = dict(songs[i])
+                if r.random() < 0.35:
+                    s["likeStatus"] = "LIKE"
+                    self.liked.append(s)
+                self.library.append(s)
+        self.related = {a["id"]: [x["id"] for x in r.sample(self.artists, 6) if x["id"] != a["id"]] for a in self.artists}
+        # history: the same few hits on repeat, which is exactly the problem
+        hot = sorted(self.library, key=lambda s: s["videoId"])[:25]
+        buckets = ["Today", "Yesterday", "This week", "Last week", "November 2026", "October 2026"]
+        self.history = [dict(s, played=r.choice(buckets)) for s in r.sample(hot, 20)]
+        self.r = r
+
+    def get_library_songs(self, limit=25, **_):
+        return self.library
+
+    def get_liked_songs(self, limit=100):
+        return {"tracks": self.liked}
+
+    def get_library_artists(self, limit=25, **_):
+        return [{"browseId": a["id"], "artist": a["name"], "thumbnails": []} for a in self.artists if a["id"] in self.lib_artist_ids]
+
+    def get_history(self):
+        return self.history
+
+    def get_artist(self, channelId):
+        a = next(x for x in self.artists if x["id"] == channelId)
+        return {
+            "name": a["name"],
+            "channelId": a["id"],
+            "thumbnails": [],
+            "songs": {"browseId": "VL" + a["id"], "results": self.catalog[a["id"]][:5]},
+            "related": {"results": [{"browseId": i, "title": next(x["name"] for x in self.artists if x["id"] == i)} for i in self.related[a["id"]]]},
+        }
+
+    def get_playlist(self, playlistId, limit=100, **_):
+        return {"tracks": self.catalog[playlistId.removeprefix("VL")][:limit]}
+
+    def get_watch_playlist(self, videoId=None, limit=25, radio=False, **_):
+        src = next((aid for aid, s in self.catalog.items() if any(x["videoId"] == videoId for x in s)), None)
+        pool = [s for aid in [src] + self.related.get(src, []) if aid for s in self.catalog[aid][:10]]
+        tracks = self.r.sample(pool, min(limit, len(pool)))
+        return {"tracks": [{**t, "length": f"{t['duration_seconds'] // 60}:{t['duration_seconds'] % 60:02d}", "thumbnail": []} for t in tracks]}
+
+    def rate_song(self, videoId, rating="INDIFFERENT"):
+        return {}
+
+    def get_song(self, videoId, **_):
+        return {}
+
+    def add_history_item(self, song):
+        return None
+
+
+def tone_wav(vid: str, seconds: int = 30) -> bytes:
+    """A short, quiet two-note chime per track so demo playback is audible and distinct."""
+    rate = 22050
+    h = sum(map(ord, vid))
+    f1, f2 = 220 + (h % 12) * 22, 330 + (h % 7) * 33
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        frames = bytearray()
+        for i in range(rate * seconds):
+            t = i / rate
+            env = math.exp(-3 * (t % 1.0))
+            f = f1 if int(t) % 2 == 0 else f2
+            frames += struct.pack("<h", int(6000 * env * math.sin(2 * math.pi * f * t)))
+        w.writeframes(bytes(frames))
+    return buf.getvalue()

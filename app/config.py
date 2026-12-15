@@ -1,0 +1,30 @@
+"""Runtime configuration, all from environment variables."""
+
+import os
+import secrets
+from pathlib import Path
+
+CONFIG_DIR = Path(os.environ.get("DEEPCUT_CONFIG", "/config"))
+CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+
+DB_PATH = CONFIG_DIR / "deepcut.db"
+AUTH_FILE = CONFIG_DIR / "browser.json"  # ytmusicapi browser-auth headers
+COOKIES_FILE = CONFIG_DIR / "cookies.txt"  # optional, Netscape format, for yt-dlp
+
+DEMO = os.environ.get("DEEPCUT_DEMO", "") == "1"
+PASSWORD = os.environ.get("DEEPCUT_PASSWORD", "")
+
+_secret_file = CONFIG_DIR / ".secret"
+if not _secret_file.exists():
+    _secret_file.write_text(secrets.token_hex(32))
+SECRET = _secret_file.read_text().strip()
+
+# Defaults for the sync job; editable from the UI (stored in the kv table).
+DEFAULT_SETTINGS = {
+    "expand_artists": 40,  # how many of your library artists to pull full catalogs for
+    "catalog_depth": 100,  # songs per artist catalog (ordered by popularity)
+    "related_per_artist": 3,  # related artists to explore per library artist
+    "radio_seeds": 10,  # liked tracks to pull a YT Music radio for, per sync
+    "sync_ratings": True,  # thumbs up/down also likes/dislikes in YouTube Music
+    "report_history": False,  # add finished plays to your YouTube Music history
+}

@@ -1,0 +1,110 @@
+# Deepcut
+
+A self-hosted YouTube Music player built on [ytmusicapi](https://github.com/sigma67/ytmusicapi) and yt-dlp. You set the discovery rules yourself. YouTube Music's algorithm keeps playing your most-played songs. Deepcut does the opposite by default and leans toward the songs in your library you never get to.
+
+Runs as one Docker container, works as a phone web app with lock-screen controls, and stores everything in a single SQLite file.
+
+## How the algorithm works
+
+Each queue slot is filled in two steps. A **profile** controls both, and you can change every number on the **Tune** tab.
+
+**1. Pick a pool** (the `mix` percentages)
+
+| Pool | What's in it |
+|---|---|
+| **Library** | Songs you saved or liked |
+| **Your artists, unsaved** | The full catalogue (up to 100 songs, ranked by popularity) of artists already in your library |
+| **New artists** | Songs by related artists and YT Music radio finds you've never saved |
+
+**2. Score every track in that pool, then sample one**
+
+| Feature | 0 → 1 means… | Default weight |
+|---|---|---|
+| Unheard lately | days since last play ÷ "stale after" days (never played = 1) | 1.0 |
+| Few plays | 1 / (1 + play count) | 1.6 |
+| Deep cut | how far down the artist's popularity list it is | 0.8 |
+| Liked | you liked it or thumbed it up | 0.2 |
+| Artist fatigue *(penalty)* | your recent plays of this artist, relative to your most-played artist | 1.0 |
+| Skip penalty *(penalty)* | how often you skip it | 1.2 |
+| Near the seed | only in a "session around…": radio neighbours, same artist, related artists | 1.5 |
+
+`score = Σ weight × feature`, and the pick is sampled with probability ∝ `exp(score / adventure)`. Adventure 0 always plays the top-scored song. Higher values loosen it up.
+
+Hard rules sit on top of the scores. Thumbs-down songs and blocked artists never play. Songs inside the cooldown window are skipped. One artist can't repeat within *artist spacing* slots.
+
+Every queued song shows a **why** line (e.g. *Library · never played · deep cut #23*). On the Now Playing screen, the **Why this track?** panel breaks the score down feature by feature.
+
+Five presets are included: **Deep Cuts** (the default), **Never Played**, **Artist Deep Dive**, **Explorer** and **Comfort Food**. Change any of them and **Save as…** to keep your own version.
+
+### Feedback the algorithm learns from
+- **Skips**: pressing next before you've heard half the song counts as a skip. Skipped songs sink.
+- **Full plays** feed play count, staleness and artist fatigue.
+- **👍** marks a song as liked, and with *sync ratings* on it is also liked in YouTube Music, which puts it in your library. **👎** means never play it again.
+- **Less of this artist** blocks the artist. You can undo it in Settings.
+- **Session around this** builds a queue that stays near one song or artist. It pulls that song's YT Music radio the first time.
+
+Your YT Music history is imported on each sync as a rough "last played" for songs Deepcut hasn't played itself. YT Music only reports *Today / This week / March 2026*, so Deepcut's own play log takes over from there.
+
+## Run it
+
+### Unraid / Docker
+1. Push this folder to a GitHub repo. The included workflow (`.github/workflows/docker.yml`) runs the tests and publishes `ghcr.io/jamesrseal/deepcut:latest`. It also rebuilds weekly, because yt-dlp has to keep up with YouTube changes.
+   Because the repo is private, the image on ghcr.io is private too, so Unraid has to sign in once before it can pull it:
+   - On GitHub, open **Settings → Developer settings → Personal access tokens (classic)** and create a token with only the `read:packages` scope.
+   - In the Unraid terminal, run `docker login ghcr.io -u jamesrseal` and paste the token as the password. Unraid keeps the login, so updates pull normally after that.
+2. On Unraid, add a container from that image. You can use `unraid/deepcut.xml` as a template, or set it up by hand:
+   - port `8077`
+   - path `/config` → `/mnt/user/appdata/deepcut`
+   - `DEEPCUT_PASSWORD`: set this if the app is reachable from outside your LAN
+3. Open `http://tower:8077`, go to **Settings → Connect your account**, and paste your headers (steps below). The first full sync starts automatically.
+
+To try it before connecting your account, set `DEEPCUT_DEMO=1`. You get a made-up 60-artist library, and every track plays a short chime.
+
+**Behind Nginx Proxy Manager with a sub-path** (e.g. `/deepcut`): every URL in the app is relative, so a location like the one below works. Keep the trailing slashes.
+```
+location /deepcut/ { proxy_pass http://192.168.1.207:8077/; proxy_buffering off; }
+```
+`proxy_buffering off` lets audio start right away and makes seeking responsive.
+
+### Without Docker
+```bash
+pip install -r requirements.txt          # needs deno or node on PATH for yt-dlp
+DEEPCUT_CONFIG=./config uvicorn app.main:app --port 8077
+```
+
+### Connecting YouTube Music (browser headers)
+This is ytmusicapi's [browser authentication](https://ytmusicapi.readthedocs.io/en/stable/setup/browser.html):
+1. On a computer, open music.youtube.com while signed in. Firefox is the easiest browser for this.
+2. Open DevTools → **Network**, filter for `browse`, then click **Library**.
+3. Right-click a POST `browse?…` request → **Copy → Copy request headers**.
+4. Paste the headers into Deepcut's Settings. They're saved to `/config/browser.json` and stay valid until you sign out of that browser session.
+
+**Optional:** if YouTube starts asking yt-dlp to sign in, or you want Premium audio quality, export a `cookies.txt` (Netscape format) from the same browser and put it at `/config/cookies.txt`.
+
+## Sync settings (Settings tab)
+| Setting | Default | What it controls |
+|---|---|---|
+| Library artists to explore | 40 | How many of your top artists get their full catalogue pulled |
+| Songs per artist catalogue | 100 | How deep into each catalogue to go |
+| Related artists per artist | 3 | New artists explored per library artist |
+| Radio seeds per sync | 10 | Random library songs whose YT Music radio gets sampled |
+
+API calls are paced, and artist data is cached for 14 days, so syncing again is quick.
+
+## Layout
+```
+app/
+  main.py      FastAPI routes, optional password, audio proxy
+  engine.py    pools, scoring, sampling, explanations, presets
+  ytm.py       ytmusicapi sync: library, likes, history, artist catalogues, related artists, radio
+  stream.py    yt-dlp resolver (m4a first so iOS lock-screen playback works)
+  db.py        SQLite schema
+  demo.py      fake account for DEEPCUT_DEMO=1 and tests
+  static/      the player (plain HTML/CSS/JS, no build step)
+tests/         engine + API tests (run: pytest)
+```
+
+## Caveats
+- ytmusicapi and yt-dlp are both unofficial. Playing audio this way is meant for personal use and isn't sanctioned by YouTube. Expect occasional breakage after YouTube changes, which the weekly image rebuild usually fixes.
+- The googlevideo audio URLs only work from the IP that requested them, so all audio is proxied through your server.
+- Uploaded songs (your own uploads library) aren't included yet.

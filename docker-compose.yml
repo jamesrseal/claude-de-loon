@@ -1,0 +1,12 @@
+services:
+  deepcut:
+    image: ghcr.io/jamesrseal/deepcut:latest   # or: build: .
+    container_name: deepcut
+    ports:
+      - "8077:8077"
+    volumes:
+      - /mnt/user/appdata/deepcut:/config
+    environment:
+      - DEEPCUT_PASSWORD=change-me      # strongly recommended if it's reachable outside your LAN
+      # - DEEPCUT_DEMO=1                # try it with a fake library first
+    restart: unless-stopped

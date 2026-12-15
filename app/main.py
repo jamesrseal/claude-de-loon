@@ -1,0 +1,384 @@
+"""Deepcut: a self-hosted YouTube Music player with a discovery algorithm you control."""
+
+import hashlib
+import json
+import hmac
+import logging
+import threading
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import httpx
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+from starlette.background import BackgroundTask
+from starlette.concurrency import run_in_threadpool
+
+from . import config
+from .db import DB, track_dict
+from .engine import PRESETS, Engine, normalize_profile
+from .stream import Resolver
+from . import ytm
+from .ytm import Syncer, make_client
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+log = logging.getLogger("deepcut")
+
+STATIC = Path(__file__).parent / "static"
+
+db = DB(config.DB_PATH)
+engine = Engine(db)
+_client = {"yt": None}
+
+
+def client():
+    if _client["yt"] is None:
+        _client["yt"] = make_client(config.AUTH_FILE, config.DEMO)
+    return _client["yt"]
+
+
+if config.DEMO:
+    ytm.PAUSE = 0  # no real servers to be polite to
+
+syncer = Syncer(db, client)
+resolver = Resolver(config.COOKIES_FILE)
+http = httpx.AsyncClient(timeout=httpx.Timeout(20, read=60), follow_redirects=True)
+
+@asynccontextmanager
+async def lifespan(_app):
+    yield
+    await http.aclose()
+
+
+app = FastAPI(title="Deepcut", docs_url=None, redoc_url=None, lifespan=lifespan)
+
+
+def settings() -> dict:
+    return {**config.DEFAULT_SETTINGS, **(db.get("settings") or {})}
+
+
+# ---------------------------------------------------------------------------
+# optional password (set DEEPCUT_PASSWORD) — worth it if this sits behind your reverse proxy
+# ---------------------------------------------------------------------------
+
+def _token() -> str:
+    return hmac.new(config.SECRET.encode(), config.PASSWORD.encode(), hashlib.sha256).hexdigest()
+
+
+LOGIN_HTML = """<!doctype html><meta name=viewport content="width=device-width,initial-scale=1">
+<title>Deepcut</title><style>body{background:#0e0d0c;color:#efe6d8;font:16px system-ui;display:grid;place-items:center;height:100vh;margin:0}
+form{display:grid;gap:12px;width:260px}input,button{font:inherit;padding:12px;border-radius:10px;border:1px solid #3a342c;background:#1a1816;color:inherit}
+button{background:#e8a33d;color:#1a1208;border:0;font-weight:600}</style>
+<form method=post action=login><h2 style="margin:0">Deepcut</h2><input type=password name=password placeholder=Password autofocus><button>Unlock</button></form>"""
+
+
+@app.middleware("http")
+async def guard(request: Request, call_next):
+    if not config.PASSWORD:
+        return await call_next(request)
+    path = request.url.path.rstrip("/").rsplit("/", 1)[-1]
+    if path in ("login", "manifest.webmanifest", "icon.svg") or hmac.compare_digest(request.cookies.get("deepcut", ""), _token()):
+        return await call_next(request)
+    if "/api/" in request.url.path:
+        return JSONResponse({"detail": "locked"}, status_code=401)
+    return HTMLResponse(LOGIN_HTML)
+
+
+@app.post("/login")
+async def login(request: Request):
+    form = await request.form()
+    resp = RedirectResponse("./", status_code=303)
+    if hmac.compare_digest(str(form.get("password", "")), config.PASSWORD):
+        resp.set_cookie("deepcut", _token(), max_age=180 * 86400, httponly=True, samesite="lax")
+    return resp
+
+
+# ---------------------------------------------------------------------------
+# status / setup / sync
+# ---------------------------------------------------------------------------
+
+@app.get("/api/status")
+def status():
+    c = db.q(
+        """SELECT SUM(in_library) lib, SUM(liked) liked, COUNT(*) total,
+                  (SELECT COUNT(*) FROM artists WHERE in_library=1) artists,
+                  (SELECT COUNT(*) FROM plays WHERE imported=0) plays
+           FROM tracks"""
+    )[0]
+    return {
+        "connected": config.DEMO or config.AUTH_FILE.exists(),
+        "demo": config.DEMO,
+        "sync": syncer.status,
+        "counts": dict(c),
+        "settings": settings(),
+    }
+
+
+class SetupIn(BaseModel):
+    headers: str
+
+
+@app.post("/api/setup")
+def setup(body: SetupIn):
+    from ytmusicapi import setup as yt_setup
+
+    try:
+        yt_setup(filepath=str(config.AUTH_FILE), headers_raw=body.headers)
+    except Exception as e:
+        raise HTTPException(400, f"Couldn't read those headers: {e}")
+    _client["yt"] = None
+    return {"ok": True}
+
+
+class SyncIn(BaseModel):
+    full: bool = True
+
+
+@app.post("/api/sync")
+def sync(body: SyncIn):
+    started = syncer.start(settings(), full=body.full)
+    return {"started": started, "sync": syncer.status}
+
+
+@app.put("/api/settings")
+def put_settings(body: dict):
+    s = settings()
+    for k, v in body.items():
+        if k in config.DEFAULT_SETTINGS:
+            s[k] = type(config.DEFAULT_SETTINGS[k])(v)
+    db.put("settings", s)
+    return s
+
+
+# ---------------------------------------------------------------------------
+# profiles
+# ---------------------------------------------------------------------------
+
+@app.get("/api/profiles")
+def profiles():
+    saved = {r["name"]: normalize_profile(json.loads(r["data"])) for r in db.q("SELECT * FROM profiles")}
+    out = {p["name"]: {**normalize_profile(p), "preset": True} for p in PRESETS}
+    for name, p in saved.items():
+        out[name] = {**p, "preset": name in out, "custom": True}
+    return {"profiles": list(out.values()), "active": db.get("active_profile", PRESETS[0]["name"])}
+
+
+@app.put("/api/profiles/{name}")
+def save_profile(name: str, body: dict):
+    p = normalize_profile({**body, "name": name})
+    p.pop("preset", None), p.pop("custom", None)
+    db.x("INSERT OR REPLACE INTO profiles(name,data) VALUES(?,?)", (name, json.dumps(p)))
+    db.put("active_profile", name)
+    return p
+
+
+@app.delete("/api/profiles/{name}")
+def delete_profile(name: str):
+    db.x("DELETE FROM profiles WHERE name=?", (name,))
+    return {"ok": True}
+
+
+@app.put("/api/active/{name}")
+def set_active(name: str):
+    db.put("active_profile", name)
+    return {"active": name}
+
+
+# ---------------------------------------------------------------------------
+# queue
+# ---------------------------------------------------------------------------
+
+class QueueIn(BaseModel):
+    profile: dict
+    n: int = 15
+    exclude: list[str] = []
+    recent_artists: list[str] = []
+    seed: dict | None = None
+
+
+@app.post("/api/queue")
+def queue(body: QueueIn):
+    q = engine.build_queue(
+        body.profile, min(body.n, 100), exclude=set(body.exclude), recent_artists=body.recent_artists or None, seed=body.seed
+    )
+    return {"queue": q, "pools": engine.pool_sizes(body.profile)}
+
+
+class SeedIn(BaseModel):
+    video_id: str | None = None
+    artist_id: str | None = None
+
+
+@app.post("/api/seed")
+def seed(body: SeedIn):
+    """Start a session around a track or artist. For a track we also pull its YT Music radio."""
+    out = {"video_id": body.video_id, "artist_id": body.artist_id, "label": None}
+    if body.video_id:
+        t = db.track(body.video_id)
+        if not t:
+            raise HTTPException(404, "unknown track")
+        out["artist_id"] = t["artist_id"]
+        out["label"] = f"{t['title']} — {t['artist']}"
+        yt = client()
+        if yt is not None and not db.q("SELECT 1 FROM edges WHERE src=? LIMIT 1", (body.video_id,)):
+            syncer.radio_for(yt, body.video_id)
+    elif body.artist_id:
+        a = db.q("SELECT name FROM artists WHERE id=?", (body.artist_id,))
+        out["label"] = a[0]["name"] if a else body.artist_id
+    return out
+
+
+@app.get("/api/search")
+def search(q: str):
+    like = f"%{q.strip()}%"
+    tracks = [
+        track_dict(r)
+        for r in db.q(
+            "SELECT * FROM tracks WHERE title LIKE ? OR artist LIKE ? ORDER BY in_library DESC, liked DESC LIMIT 25",
+            (like, like),
+        )
+    ]
+    artists = [dict(r) for r in db.q("SELECT id,name,in_library,thumb,blocked FROM artists WHERE name LIKE ? ORDER BY in_library DESC LIMIT 10", (like,))]
+    return {"tracks": tracks, "artists": artists}
+
+
+# ---------------------------------------------------------------------------
+# feedback
+# ---------------------------------------------------------------------------
+
+class EventIn(BaseModel):
+    video_id: str
+    listened: float
+    duration: float
+    skipped: bool
+
+
+def _report_history(vid: str):
+    try:
+        yt = client()
+        yt.add_history_item(yt.get_song(vid))
+    except Exception:
+        log.warning("history report failed for %s", vid, exc_info=True)
+
+
+@app.post("/api/event")
+def event(body: EventIn):
+    if body.listened < 3:  # a mis-tap, not a judgement
+        return {"ok": True, "ignored": True}
+    db.record_play(body.video_id, body.listened, body.duration, body.skipped)
+    if not body.skipped and settings()["report_history"] and client() is not None:
+        threading.Thread(target=_report_history, args=(body.video_id,), daemon=True).start()
+    return {"ok": True}
+
+
+class RateIn(BaseModel):
+    video_id: str
+    rating: int  # 1, 0, -1
+
+
+@app.post("/api/rate")
+def rate(body: RateIn):
+    r = max(-1, min(1, body.rating))
+    db.x("UPDATE tracks SET rating=? WHERE video_id=?", (r, body.video_id))
+    if settings()["sync_ratings"] and client() is not None:
+        try:
+            client().rate_song(body.video_id, {1: "LIKE", -1: "DISLIKE", 0: "INDIFFERENT"}[r])
+            if r == 1:  # liking it in YTM puts it in Liked Music, i.e. your library
+                db.x("UPDATE tracks SET liked=1, in_library=1 WHERE video_id=?", (body.video_id,))
+        except Exception as e:
+            log.warning("rate sync failed: %s", e)
+    return {"ok": True, "rating": r}
+
+
+@app.put("/api/artist/{artist_id}/block")
+def block(artist_id: str, body: dict):
+    db.x(
+        "INSERT INTO artists(id,blocked) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET blocked=excluded.blocked",
+        (artist_id, 1 if body.get("blocked") else 0),
+    )
+    return {"ok": True}
+
+
+@app.get("/api/stats")
+def stats():
+    now = time.time()
+    lib = db.q(
+        """SELECT COUNT(*) n, SUM(CASE WHEN p.c IS NULL THEN 1 ELSE 0 END) never
+           FROM tracks t LEFT JOIN (SELECT video_id, COUNT(*) c FROM plays GROUP BY video_id) p
+           ON p.video_id=t.video_id WHERE t.in_library=1"""
+    )[0]
+    top = db.q(
+        """SELECT t.artist name, COUNT(*) n FROM plays p JOIN tracks t ON t.video_id=p.video_id
+           WHERE p.ts>? GROUP BY t.artist_id ORDER BY n DESC LIMIT 8""",
+        (now - 30 * 86400,),
+    )
+    blocked = db.q("SELECT id, name FROM artists WHERE blocked=1")
+    return {
+        "library": lib["n"],
+        "never_played": lib["never"] or 0,
+        "top_artists_30d": [dict(r) for r in top],
+        "blocked": [dict(r) for r in blocked],
+        "plays_30d": db.q("SELECT COUNT(*) n FROM plays WHERE ts>? AND imported=0", (now - 30 * 86400,))[0]["n"],
+    }
+
+
+# ---------------------------------------------------------------------------
+# audio
+# ---------------------------------------------------------------------------
+
+@app.get("/api/stream/{vid}")
+async def stream(vid: str, request: Request):
+    if config.DEMO:
+        from .demo import tone_wav
+
+        return Response(tone_wav(vid), media_type="audio/wav")
+
+    for attempt in (1, 2):
+        try:
+            r = await run_in_threadpool(resolver.resolve, vid)
+        except Exception as e:
+            log.warning("resolve %s failed: %s", vid, e)
+            raise HTTPException(502, "Couldn't get audio for this track")
+        headers = {k: v for k, v in r.headers.items() if k.lower() in ("user-agent", "accept-language", "referer", "origin")}
+        if "range" in request.headers:
+            headers["Range"] = request.headers["range"]
+        upstream = await http.send(http.build_request("GET", r.url, headers=headers), stream=True)
+        if upstream.status_code in (403, 410) and attempt == 1:
+            await upstream.aclose()
+            resolver.invalidate(vid)
+            continue
+        out = {k: upstream.headers[k] for k in ("content-length", "content-range", "accept-ranges") if k in upstream.headers}
+        out.setdefault("accept-ranges", "bytes")
+        out["cache-control"] = "no-store"
+        return StreamingResponse(
+            upstream.aiter_raw(), status_code=upstream.status_code, media_type=r.mime, headers=out,
+            background=BackgroundTask(upstream.aclose),
+        )
+    raise HTTPException(502, "Upstream refused the stream")
+
+
+# ---------------------------------------------------------------------------
+# UI
+# ---------------------------------------------------------------------------
+
+app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+
+@app.get("/")
+def index():
+    return FileResponse(STATIC / "index.html")
+
+
+@app.get("/manifest.webmanifest")
+def manifest():
+    return FileResponse(STATIC / "manifest.webmanifest", media_type="application/manifest+json")
+
+
+@app.get("/icon.svg")
+def icon():
+    return FileResponse(STATIC / "icon.svg", media_type="image/svg+xml")
+
+

@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#0f0e0c">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>Deepcut</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg">
+  <link rel="apple-touch-icon" href="icon.svg">
+  <link rel="stylesheet" href="static/style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="mark">deep<span>cut</span></div>
+    <button class="profile-chip" id="profileChip" data-go="tune">Deep Cuts</button>
+  </header>
+
+  <main>
+    <!-- NOW PLAYING -->
+    <section id="view-now" class="view active">
+      <div class="art-wrap"><div class="art" id="art"></div></div>
+      <div class="meta">
+        <h1 id="title">Nothing playing</h1>
+        <p id="artist" class="artist">Press play to start your first queue</p>
+        <p id="why" class="why"></p>
+      </div>
+      <div class="progress">
+        <input type="range" id="seek" min="0" max="1000" value="0" aria-label="Seek">
+        <div class="times"><span id="tCur">0:00</span><span id="tDur">0:00</span></div>
+      </div>
+      <div class="controls">
+        <button class="ic" id="btnDown" title="Thumbs down — never play this again" aria-label="Thumbs down">
+          <svg viewBox="0 0 24 24"><path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.7a2 2 0 0 0-2 1.7l-1.4 9A2 2 0 0 0 4.3 15H10zM17 2h3a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-3"/></svg>
+        </button>
+        <button class="ic" id="btnPrev" aria-label="Previous">
+          <svg viewBox="0 0 24 24"><path d="M19 20 9 12l10-8v16zM5 19V5"/></svg>
+        </button>
+        <button class="play" id="btnPlay" aria-label="Play">
+          <svg viewBox="0 0 24 24" class="i-play"><path d="M7 4v16l13-8z"/></svg>
+          <svg viewBox="0 0 24 24" class="i-pause"><path d="M7 4h4v16H7zM14 4h4v16h-4z"/></svg>
+        </button>
+        <button class="ic" id="btnNext" aria-label="Next">
+          <svg viewBox="0 0 24 24"><path d="m5 4 10 8-10 8V4zM19 5v14"/></svg>
+        </button>
+        <button class="ic" id="btnUp" title="Thumbs up — also likes it in YouTube Music" aria-label="Thumbs up">
+          <svg viewBox="0 0 24 24"><path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.3a2 2 0 0 0 2-1.7l1.4-9A2 2 0 0 0 19.7 9H14zM7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"/></svg>
+        </button>
+      </div>
+      <div class="actions">
+        <button class="ghost" id="btnSeed">◎ Session around this</button>
+        <button class="ghost" id="btnBlock">⊘ Less of this artist</button>
+      </div>
+      <details class="score" id="scoreBox">
+        <summary>Why this track?</summary>
+        <div id="scoreBars"></div>
+      </details>
+    </section>
+
+    <!-- QUEUE -->
+    <section id="view-queue" class="view">
+      <div class="search">
+        <input id="q" type="search" placeholder="Start a session from a song or artist…" autocomplete="off">
+        <div id="results"></div>
+      </div>
+      <div id="seedBanner" class="seed hidden"><span></span><button id="clearSeed" aria-label="End session">✕</button></div>
+      <div class="row-head"><h2>Up next</h2><button class="ghost sm" id="btnReroll">↻ Reshuffle</button></div>
+      <ol id="queue" class="tracks"></ol>
+      <div class="row-head"><h2>Played</h2></div>
+      <ol id="history" class="tracks dim"></ol>
+    </section>
+
+    <!-- TUNE -->
+    <section id="view-tune" class="view">
+      <div class="chips" id="profileList"></div>
+      <p class="desc" id="profileDesc"></p>
+
+      <h3>Where songs come from</h3>
+      <div class="mixbar" id="mixbar"></div>
+      <div id="mixSliders"></div>
+      <p class="pools" id="poolSizes"></p>
+
+      <h3>What makes a song rise</h3>
+      <div id="weightSliders"></div>
+
+      <h3>Feel</h3>
+      <div id="feelSliders"></div>
+      <label class="toggle"><input type="checkbox" id="neverOnly"> <span>Only songs I've never played</span></label>
+
+      <div class="btns">
+        <button class="primary" id="btnApply">Apply to queue</button>
+        <button class="ghost" id="btnPreview">Preview</button>
+        <button class="ghost" id="btnSaveAs">Save as…</button>
+        <button class="ghost danger hidden" id="btnDelete">Delete</button>
+      </div>
+      <ol id="preview" class="tracks preview"></ol>
+    </section>
+
+    <!-- SETTINGS -->
+    <section id="view-settings" class="view">
+      <div class="card" id="connCard">
+        <h3>YouTube Music</h3>
+        <p id="connStatus" class="desc"></p>
+        <details id="setupBox">
+          <summary>Connect your account</summary>
+          <ol class="howto">
+            <li>On a computer, open <b>music.youtube.com</b> signed in (Firefox is easiest).</li>
+            <li>Open developer tools → <b>Network</b>, filter for <code>browse</code>, then click <b>Library</b>.</li>
+            <li>Right-click the POST <code>browse?…</code> request → <b>Copy → Copy request headers</b>.</li>
+            <li>Paste them here. They stay on your server in <code>/config/browser.json</code>.</li>
+          </ol>
+          <textarea id="headers" rows="6" placeholder="Paste request headers here"></textarea>
+          <button class="primary" id="btnConnect">Save headers</button>
+        </details>
+      </div>
+
+      <div class="card">
+        <h3>Sync</h3>
+        <p class="desc" id="syncStatus">—</p>
+        <div class="btns">
+          <button class="primary" id="btnSync">Full sync</button>
+          <button class="ghost" id="btnSyncLib">Library only</button>
+        </div>
+        <div id="syncSettings"></div>
+      </div>
+
+      <div class="card">
+        <h3>Your listening</h3>
+        <div id="stats" class="stats"></div>
+      </div>
+
+      <div class="card">
+        <h3>Blocked artists</h3>
+        <div id="blocked" class="desc">None</div>
+      </div>
+    </section>
+  </main>
+
+  <nav class="tabs">
+    <button data-go="now" class="on"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/></svg>Playing</button>
+    <button data-go="queue"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg>Queue</button>
+    <button data-go="tune"><svg viewBox="0 0 24 24"><path d="M6 4v16M12 4v16M18 4v16"/><circle cx="6" cy="14" r="2"/><circle cx="12" cy="8" r="2"/><circle cx="18" cy="16" r="2"/></svg>Tune</button>
+    <button data-go="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9 7 7M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></svg>Settings</button>
+  </nav>
+
+  <div id="toast" class="toast"></div>
+  <audio id="audio" preload="auto"></audio>
+  <script src="static/app.js"></script>
+</body>
+</html>

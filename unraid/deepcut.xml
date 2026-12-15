@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>deepcut</Name>
+  <Repository>ghcr.io/jamesrseal/deepcut:latest</Repository>
+  <Network>bridge</Network>
+  <WebUI>http://[IP]:[PORT:8077]/</WebUI>
+  <Overview>YouTube Music player with a discovery algorithm you tune yourself.</Overview>
+  <Category>MediaServer:Music</Category>
+  <Config Name="WebUI" Target="8077" Default="8077" Mode="tcp" Type="Port" Display="always" Required="true">8077</Config>
+  <Config Name="Config" Target="/config" Default="/mnt/user/appdata/deepcut" Mode="rw" Type="Path" Display="always" Required="true">/mnt/user/appdata/deepcut</Config>
+  <Config Name="Password" Target="DEEPCUT_PASSWORD" Default="" Type="Variable" Display="always" Required="false" Mask="true"></Config>
+  <Config Name="Demo mode" Target="DEEPCUT_DEMO" Default="0" Type="Variable" Display="advanced" Required="false">0</Config>
+</Container>
