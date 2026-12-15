@@ -166,6 +166,7 @@
   function renderNow() {
     const t = S.current;
     $("#title").textContent = t ? t.title : "Nothing playing";
+    document.title = t ? `${t.title}${t.artist ? " · " + t.artist : ""} — Claude de Loon` : "Claude de Loon";
     $("#artist").textContent = t ? [t.artist, t.album].filter(Boolean).join(" · ") : "Press play to start your first queue";
     $("#why").textContent = t ? t.why : "";
     artStyle(t, $("#art"));
