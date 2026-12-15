@@ -164,3 +164,15 @@ def test_queue_hides_ai_labelled_songs():
     finally:
         c.put("/api/settings", json={"hide_ai": True})
     assert off - on == eligible
+
+
+def test_save_to_playlist():
+    pls = c.get("/api/playlists").json()["playlists"]
+    assert pls and "LM" not in {p["id"] for p in pls}  # Liked Music is 👍's job
+    pid = pls[0]["id"]
+    assert c.post(f"/api/playlists/{pid}/add", json={"video_id": "demo000001"}).json() == {"ok": True}
+    again = c.post(f"/api/playlists/{pid}/add", json={"video_id": "demo000001"})
+    assert again.status_code == 409 and "already" in again.json()["detail"]
+    r = c.post("/api/playlists", json={"title": "  Finds  ", "video_id": "demo000002"}).json()
+    assert r["title"] == "Finds" and r["id"] in {p["id"] for p in c.get("/api/playlists").json()["playlists"]}
+    assert c.post("/api/playlists", json={"title": " ", "video_id": "demo000002"}).status_code == 400

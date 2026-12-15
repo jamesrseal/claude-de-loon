@@ -119,6 +119,30 @@ class FakeYTMusic:
         tracks = self.r.sample(pool, min(limit, len(pool)))
         return {"tracks": [{**t, "length": f"{t['duration_seconds'] // 60}:{t['duration_seconds'] % 60:02d}", "thumbnail": []} for t in tracks]}
 
+    # playlists: kept in memory, enough to try Save to playlist
+    playlists = None
+
+    def _pls(self):
+        if self.playlists is None:
+            self.playlists = {"PLdemo1": {"title": "Road trip", "items": []}, "PLdemo2": {"title": "Deep cuts I love", "items": []}}
+        return self.playlists
+
+    def get_library_playlists(self, limit=25):
+        pls = [{"playlistId": "LM", "title": "Liked Music", "count": len(self.liked)}]
+        return pls + [{"playlistId": k, "title": v["title"], "count": len(v["items"])} for k, v in self._pls().items()]
+
+    def add_playlist_items(self, playlistId, videoIds, duplicates=False, **_):
+        items = self._pls()[playlistId.removeprefix("VL")]["items"]
+        if not duplicates and set(videoIds) & set(items):
+            return {"status": "STATUS_FAILED", "actions": []}
+        items.extend(videoIds)
+        return {"status": "STATUS_SUCCEEDED", "playlistEditResults": []}
+
+    def create_playlist(self, title, description, privacy_status="PRIVATE", video_ids=None, **_):
+        pid = f"PLdemo{len(self._pls()) + 1}"
+        self._pls()[pid] = {"title": title, "items": list(video_ids or [])}
+        return pid
+
     def rate_song(self, videoId, rating="INDIFFERENT"):
         return {}
 

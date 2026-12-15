@@ -334,6 +334,72 @@ def rate(body: RateIn):
     return {"ok": True, "rating": r}
 
 
+# ---------------------------------------------------------------------------
+# playlists (Save to playlist)
+# ---------------------------------------------------------------------------
+
+def _yt_or_400():
+    yt = client()
+    if yt is None:
+        raise HTTPException(400, "Connect your YouTube Music account in Settings first.")
+    return yt
+
+
+@app.get("/api/playlists")
+def playlists_list():
+    yt = _yt_or_400()
+    try:
+        pls = yt.get_library_playlists(limit=None)
+    except Exception as e:
+        log.warning("playlists failed: %s", e)
+        raise HTTPException(502, "Couldn't load your playlists from YouTube Music.")
+    # Liked Music and Episodes for later can't take songs this way (👍 is how you like a song).
+    return {
+        "playlists": [
+            {"id": p["playlistId"], "title": p.get("title") or "Untitled", "count": p.get("count")}
+            for p in pls if p.get("playlistId") and p["playlistId"] not in ("LM", "SE")
+        ]
+    }
+
+
+class PlaylistAddIn(BaseModel):
+    video_id: str
+
+
+@app.post("/api/playlists/{playlist_id}/add")
+def playlist_add(playlist_id: str, body: PlaylistAddIn):
+    yt = _yt_or_400()
+    try:
+        r = yt.add_playlist_items(playlist_id, [body.video_id])
+    except Exception as e:
+        log.warning("add to playlist failed: %s", e)
+        raise HTTPException(502, "YouTube Music couldn't add it to that playlist.")
+    if not (isinstance(r, dict) and "SUCCEEDED" in str(r.get("status", ""))):
+        raise HTTPException(409, "YouTube Music didn't add it. It may already be in that playlist.")
+    return {"ok": True}
+
+
+class PlaylistNewIn(BaseModel):
+    title: str
+    video_id: str
+
+
+@app.post("/api/playlists")
+def playlist_new(body: PlaylistNewIn):
+    yt = _yt_or_400()
+    title = body.title.strip()[:150]
+    if not title:
+        raise HTTPException(400, "Give the playlist a name.")
+    try:
+        pid = yt.create_playlist(title, "", video_ids=[body.video_id])  # private by default
+    except Exception as e:
+        log.warning("create playlist failed: %s", e)
+        pid = None
+    if not isinstance(pid, str):
+        raise HTTPException(502, "YouTube Music couldn't create the playlist.")
+    return {"id": pid, "title": title}
+
+
 @app.put("/api/artist/{artist_id}/block")
 def block(artist_id: str, body: dict):
     db.x(

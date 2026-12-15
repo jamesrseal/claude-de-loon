@@ -98,7 +98,7 @@
     if (S.loadingQueue || (!replace && S.queue.length >= min)) return;
     S.loadingQueue = true;
     try {
-      if (replace) S.queue = [];
+      if (replace) S.queue = S.queue.filter((t) => t.manual); // songs you added stay put
       const exclude = [...S.queue, ...S.history.slice(-100), S.current].filter(Boolean).map((t) => t.video_id);
       const r = await api("queue", { profile: S.profile, n: 15, exclude, recent_artists: recentArtists(), seed: S.seed });
       S.queue.push(...r.queue);
@@ -258,7 +258,16 @@
 
   audio.addEventListener("play", () => document.body.classList.add("playing"));
   audio.addEventListener("pause", () => document.body.classList.remove("playing"));
-  audio.addEventListener("ended", () => next(false));
+  audio.addEventListener("ended", () => {
+    if (S.repeat && S.current) {
+      // Repeat one: count the full listen, then go round again.
+      const d = audio.duration && isFinite(audio.duration) ? audio.duration : S.current.duration || 0;
+      api("event", { video_id: S.current.video_id, listened: d, duration: d, skipped: false }).catch(() => {});
+      audio.currentTime = 0; audio.play().catch(() => {});
+      return;
+    }
+    next(false);
+  });
   audio.addEventListener("error", () => {
     if (!S.current) return;
     toast(`Couldn't play “${S.current.title}” — skipping`);
@@ -278,6 +287,39 @@
   });
   seek.addEventListener("input", () => { seeking = true; seek.style.setProperty("--p", seek.value / 10 + "%"); });
   seek.addEventListener("change", () => { const d = audio.duration; if (d) audio.currentTime = (seek.value / 1000) * d; seeking = false; });
+
+  // Volume. iPhones and iPads ignore page volume (only the hardware buttons work), so hide it there.
+  const volWorks = (() => { const a = document.createElement("audio"); a.volume = 0.5; return a.volume === 0.5; })();
+  const vol = $("#vol");
+  function applyVolume() {
+    const v = +vol.value;
+    audio.volume = (v / 100) ** 2; // squared, so the slider feels even to the ear
+    audio.muted = !!S.muted;
+    vol.style.setProperty("--p", (S.muted ? 0 : v) + "%");
+    const off = S.muted || v === 0;
+    $("#btnMute").classList.toggle("muted", off);
+    $("#btnMute").setAttribute("aria-label", off ? "Unmute" : "Mute");
+    store.set("volume", { v, muted: !!S.muted });
+  }
+  if (volWorks) {
+    const saved = store.get("volume", { v: 100, muted: false });
+    vol.value = saved.v; S.muted = saved.muted;
+    vol.addEventListener("input", () => { if (S.muted && +vol.value > 0) S.muted = false; applyVolume(); });
+    $("#btnMute").onclick = () => {
+      if (+vol.value === 0) { vol.value = 50; S.muted = false; } else S.muted = !S.muted;
+      applyVolume();
+    };
+    applyVolume();
+  } else $("#volumeBox").classList.add("hidden");
+
+  // Repeat one: replays the current song until you turn it off or skip.
+  S.repeat = store.get("repeat", false);
+  function renderRepeat() {
+    $("#btnRepeat").classList.toggle("on", S.repeat);
+    $("#btnRepeat").setAttribute("aria-pressed", String(S.repeat));
+  }
+  $("#btnRepeat").onclick = () => { S.repeat = !S.repeat; store.set("repeat", S.repeat); renderRepeat(); toast(S.repeat ? "Repeating this song" : "Repeat off"); };
+  renderRepeat();
 
   $("#btnPlay").onclick = async () => {
     if (!S.current) { await fill(1); return play(S.queue.shift()); }
@@ -324,21 +366,100 @@
   $("#btnSeed").onclick = () => S.current && startSeed({ video_id: S.current.video_id });
   $("#clearSeed").onclick = () => { S.seed = null; fill(15, true); };
 
-  // search → seed
-  let qT;
+  // ---------------------------------------------------------------- ⋮ menu: playlist, open, copy
+  const sheet = $("#sheet");
+  const ytmUrl = (t) => "https://music.youtube.com/watch?v=" + encodeURIComponent(t.video_id);
+  sheet.addEventListener("click", (e) => { if (e.target === sheet) sheet.close(); }); // tap outside closes
+  function openSheet(html) { $("#sheetBody").innerHTML = html; if (!sheet.open) sheet.showModal(); }
+
+  function moreMenu(t) {
+    openSheet(`
+      <h4>${esc(t.title)} · ${esc(t.artist || "")}</h4>
+      <button class="item" data-act="playlist">＋ Save to playlist…</button>
+      <a class="item" href="${ytmUrl(t)}" target="_blank" rel="noopener" data-act="open">↗ Open in YouTube Music</a>
+      <button class="item" data-act="copy">⧉ Copy link</button>`);
+    $("#sheetBody").onclick = async (e) => {
+      const el = e.target.closest("[data-act]"); if (!el) return;
+      if (el.dataset.act === "open") { sheet.close(); return; } // the link itself opens it
+      if (el.dataset.act === "copy") {
+        toast((await copyText(ytmUrl(t))) ? "Link copied" : "Couldn't copy — " + ytmUrl(t));
+        sheet.close();
+      }
+      if (el.dataset.act === "playlist") playlistPicker(t);
+    };
+  }
+
+  async function playlistPicker(t) {
+    openSheet(`<h4>Save “${esc(t.title)}” to…</h4><p class="desc sheet-note">Loading your playlists…</p>`);
+    let pls;
+    try { pls = (await api("playlists")).playlists; }
+    catch (e) { openSheet(`<h4>Save to playlist</h4><p class="desc sheet-note">${esc(e.message)}</p>`); return; }
+    openSheet(`<h4>Save “${esc(t.title)}” to…</h4>
+      <button class="item" data-new="1">＋ New playlist…</button>
+      ${pls.map((p) => `<button class="item" data-pl="${esc(p.id)}" data-title="${esc(p.title)}">${esc(p.title)}${p.count != null ? `<small>${esc(p.count)}</small>` : ""}</button>`).join("")}`);
+    $("#sheetBody").onclick = async (e) => {
+      const b = e.target.closest("button"); if (!b) return;
+      try {
+        if (b.dataset.new) {
+          const name = prompt("Name for the new playlist:", ""); if (!name || !name.trim()) return;
+          const r = await api("playlists", { title: name.trim(), video_id: t.video_id });
+          toast(`Saved to new playlist “${r.title}”`);
+        } else {
+          await api(`playlists/${encodeURIComponent(b.dataset.pl)}/add`, { video_id: t.video_id });
+          toast(`Saved to “${b.dataset.title}”`);
+        }
+        sheet.close();
+      } catch (err) { toast(err.message); }
+    };
+  }
+
+  async function copyText(s) {
+    try { await navigator.clipboard.writeText(s); return true; } catch {}
+    // navigator.clipboard needs https; on plain http (e.g. http://tower:8077) fall back to the old way.
+    // The textarea goes inside the open dialog, because a modal dialog makes the rest of the page inert.
+    const ta = document.createElement("textarea");
+    ta.value = s; ta.setAttribute("readonly", ""); ta.style.cssText = "position:fixed;opacity:0;pointer-events:none";
+    (sheet.open ? sheet : document.body).appendChild(ta);
+    ta.select();
+    let ok = false; try { ok = document.execCommand("copy"); } catch {}
+    ta.remove();
+    return ok;
+  }
+  $("#btnMore").onclick = () => { if (S.current) moreMenu(S.current); else toast("Nothing playing"); };
+
+  // search → start a session, play next, or add to queue
+  let qT, lastResults = {};
   $("#q").addEventListener("input", (e) => {
     clearTimeout(qT);
     const v = e.target.value.trim();
     if (v.length < 2) { $("#results").innerHTML = ""; return; }
     qT = setTimeout(async () => {
       const r = await api("search?q=" + encodeURIComponent(v));
+      lastResults = Object.fromEntries(r.tracks.map((t) => [t.video_id, t]));
       $("#results").innerHTML =
-        r.artists.map((a) => `<button data-artist="${esc(a.id)}">◎ ${esc(a.name)}<small>artist${a.in_library ? " · yours" : ""}</small></button>`).join("") +
-        r.tracks.map((t) => `<button data-track="${esc(t.video_id)}">${esc(t.title)}<small>${esc(t.artist)}${t.in_library ? " · in library" : ""}</small></button>`).join("");
+        r.artists.map((a) => `<button data-artist="${esc(a.id)}" title="Start a session around this artist">◎ ${esc(a.name)}<small>artist${a.in_library ? " · yours" : ""}</small></button>`).join("") +
+        r.tracks.map((t) => `<div class="res">
+          <button class="res-main" data-track="${esc(t.video_id)}" title="Start a session around this song">◎ ${esc(t.title)}<small>${esc(t.artist)}${t.in_library ? " · in library" : ""}</small></button>
+          <button class="ghost sm" data-next="${esc(t.video_id)}">Play next</button>
+          <button class="ghost sm" data-add="${esc(t.video_id)}">Add to queue</button></div>`).join("");
     }, 200);
   });
+  // Like YouTube Music: "Play next" goes to the top; "Add to queue" goes after the other songs
+  // you've added, ahead of Deepcut's own picks.
+  function enqueue(t, playNext) {
+    const item = { ...t, manual: true, pool: "", why: "Added by you", contrib: null };
+    S.queue = S.queue.filter((q) => q.video_id !== t.video_id);
+    if (!S.current && playNext) { play(item); toast(`Playing “${t.title}”`); return; }
+    let i = 0;
+    if (!playNext) while (i < S.queue.length && S.queue[i].manual) i++;
+    S.queue.splice(i, 0, item);
+    renderQueue(); persist();
+    if (i === 0) prefetchNext();
+    toast(playNext ? `Playing next: “${t.title}”` : `Added “${t.title}” to the queue`);
+  }
   $("#results").addEventListener("click", (e) => {
     const b = e.target.closest("button"); if (!b) return;
+    if (b.dataset.next || b.dataset.add) { enqueue(lastResults[b.dataset.next || b.dataset.add], !!b.dataset.next); return; }
     $("#results").innerHTML = ""; $("#q").value = "";
     startSeed(b.dataset.artist ? { artist_id: b.dataset.artist } : { video_id: b.dataset.track });
   });
