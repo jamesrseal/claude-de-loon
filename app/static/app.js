@@ -730,6 +730,90 @@
     await api("profiles/" + encodeURIComponent(S.profile.name), null, "DELETE");
     await loadProfiles(); selectProfile(S.profiles[0].name); renderTune();
   };
+  // ---------------------------------------------------------------- sharing a tuning
+  // A tuning travels as a short code (LOON1.…) holding just the sliders and toggles: nothing about
+  // your library or listening. Anyone running Claude de Loon pastes the code or link into Import.
+  const shareLink = (code) => `${location.origin}${location.pathname}#station=${code}`;
+  $("#btnShare").onclick = async () => {
+    const p = S.profile;
+    let code;
+    try { code = (await api("share", { profile: p })).code; } catch (e) { return toast(e.message); }
+    const link = shareLink(code);
+    openSheet(`<h4>Share “${esc(p.name)}”</h4>
+      <p class="desc sheet-note">Anyone running Claude de Loon can add this tuning to their Tune tab: send them the link or the code,
+      and they paste it into <b>Import a shared tuning</b>. It holds only these settings, nothing about your library or listening.${S.dirty ? " Your unsaved tweaks are included." : ""}</p>
+      ${navigator.share ? `<button class="item" data-act="native">↗ Share…</button>` : ""}
+      <button class="item" data-act="link">⧉ Copy link</button>
+      <button class="item" data-act="code">⧉ Copy code<small>${esc(code.slice(0, 14))}…</small></button>`);
+    $("#sheetBody").onclick = async (e) => {
+      const b = e.target.closest("[data-act]"); if (!b) return;
+      const a = b.dataset.act;
+      if (a === "native") {
+        try { await navigator.share({ title: `${p.name} · Claude de Loon tuning`, text: `My “${p.name}” tuning for Claude de Loon. Paste into Tune → Import: ${code}`, url: link }); sheet.close(); }
+        catch (err) { if (err.name !== "AbortError") toast("Couldn't share: " + err.message); }
+        return;
+      }
+      const txt = a === "link" ? link : code;
+      toast((await copyText(txt)) ? (a === "link" ? "Link copied" : "Code copied") : "Couldn't copy. Select it from the box instead.");
+      sheet.close();
+    };
+  };
+  function uniqueName(name) {
+    if (!S.profiles.some((x) => x.name === name)) return name;
+    for (let i = 1; ; i++) { const n = `${name} (shared${i > 1 ? " " + i : ""})`; if (!S.profiles.some((x) => x.name === n)) return n; }
+  }
+  function importSheet(text = "") {
+    openSheet(`<h4>Import a shared tuning</h4>
+      <p class="desc sheet-note">Paste the link or code someone shared with you (it starts with LOON1.).</p>
+      <div class="sheet-form"><textarea id="importText" rows="3" placeholder="LOON1.…" aria-label="Shared link or code">${esc(text)}</textarea>
+      <button class="primary" data-act="read">Preview</button></div>`);
+    $("#importText").focus();
+    $("#sheetBody").onclick = async (e) => {
+      if (!e.target.closest('[data-act="read"]')) return;
+      let p;
+      try { p = (await api("share/open", { text: $("#importText").value })).profile; } catch (err) { return toast(err.message); }
+      importPreview(p);
+    };
+  }
+  function importPreview(p) {
+    const tot = Object.values(p.mix).reduce((a, b) => a + b, 0) || 1;
+    const top = Object.entries(p.weights).filter(([k, v]) => v && k !== "closeness").sort((a, b) => Math.abs(b[1]) - Math.abs(a[1])).slice(0, 4);
+    openSheet(`<h4>Shared tuning</h4>
+      <div class="sheet-form">
+        <label class="lab-sm" for="importName">Name</label>
+        <input id="importName" type="text" maxlength="40" value="${esc(uniqueName(p.name))}">
+        ${p.description ? `<p class="desc">${esc(p.description)}</p>` : ""}
+        <div class="mixbar">${Object.keys(POOLS).map((k) => `<div style="flex:${p.mix[k] / tot};background:${POOLS[k][2]}"></div>`).join("")}</div>
+        <p class="desc">${Object.keys(POOLS).map((k) => `<span class="dot ${k}"></span>${POOLS[k][0]} ${Math.round((100 * p.mix[k]) / tot)}%`).join(" · ")}</p>
+        <p class="desc">Leans on: ${top.map(([k, v]) => `${FEATURES[k][0]} ${v}`).join(", ") || "nothing in particular"} · Adventure ${p.temperature}
+          ${p.never_played_only ? " · never-played songs only" : ""}${p.fresh_only ? " · new releases only" : ""}</p>
+        <div class="btns"><button class="primary" data-act="add">Add to my tunings</button><button class="ghost" data-act="try">Just try it</button></div>
+      </div>`);
+    $("#sheetBody").onclick = async (e) => {
+      const b = e.target.closest("[data-act]"); if (!b) return;
+      if (S.dirty && !confirm("Discard your unsaved tweaks?")) return;
+      const name = ($("#importName").value || "").trim() || p.name;
+      if (b.dataset.act === "add") {
+        if (S.profiles.some((x) => x.name === name) && !confirm(`Replace your “${name}”?`)) return;
+        try { await api("profiles/" + encodeURIComponent(name), { ...p, name }, "PUT"); } catch (err) { return toast(err.message); }
+        await loadProfiles(); selectProfile(name); toast(`Added “${name}”`);
+      } else {
+        S.profile = { ...p, name }; S.dirty = true; // not saved: Save as… keeps it
+        toast(`Trying “${name}”: Apply to queue to hear it, Save as… to keep it`);
+      }
+      sheet.close(); go("tune");
+    };
+  }
+  $("#btnImport").onclick = () => importSheet();
+  function openSharedLink() { // someone opened a share link on this server
+    const m = location.hash.match(/station=(LOON1\.[A-Za-z0-9_-]+)/);
+    if (!m) return;
+    history.replaceState(null, "", location.pathname + location.search);
+    go("tune");
+    api("share/open", { text: m[1] }).then((r) => importPreview(r.profile), (e) => toast(e.message));
+  }
+  window.addEventListener("hashchange", openSharedLink);
+
   async function loadProfiles() {
     const r = await api("profiles");
     S.profiles = r.profiles; S.active = r.active;
@@ -966,6 +1050,7 @@
       const sess = store.get("session", null);
       if (sess) { S.queue = sess.queue || []; S.history = sess.history || []; S.current = sess.current; S.seed = sess.seed; S.resumeAt = sess.position || 0; }
       renderNow(); renderQueue(); renderSleep();
+      openSharedLink(); // works before your account is connected, too
       const st = await api("status");
       S.settings = st.settings; S.streamKey = st.stream_key || "";
       applyVolume();

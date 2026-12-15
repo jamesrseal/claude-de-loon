@@ -18,7 +18,7 @@ from pydantic import BaseModel
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
-from . import ailabels, config
+from . import ailabels, config, share
 from .db import DB, track_dict
 from .engine import PRESETS, Engine, normalize_profile
 from .stream import Resolver, fetch_loudness
@@ -242,6 +242,29 @@ def save_profile(name: str, body: dict):
 def delete_profile(name: str):
     db.x("DELETE FROM profiles WHERE name=?", (name,))
     return {"ok": True}
+
+
+class ShareIn(BaseModel):
+    profile: dict
+
+
+@app.post("/api/share")
+def share_code(body: ShareIn):
+    """A code anyone running Claude de Loon can import. It holds the tuning and nothing else."""
+    return {"code": share.encode(body.profile), "profile": share.portable(body.profile)}
+
+
+class ShareOpenIn(BaseModel):
+    text: str
+
+
+@app.post("/api/share/open")
+def share_open(body: ShareOpenIn):
+    """Read a shared code or link (without saving it), so it can be previewed first."""
+    try:
+        return {"profile": share.decode(body.text[:10_000])}
+    except share.ShareError as e:
+        raise HTTPException(400, str(e))
 
 
 @app.put("/api/active/{name}")

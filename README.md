@@ -41,6 +41,11 @@ Every queued song shows a **why** line (e.g. *Library · never played · deep cu
 
 Six presets are included: **Deep Cuts** (the default), **Never Played**, **Artist Deep Dive**, **Explorer**, **New Releases** (only songs from new releases) and **Comfort Food**. Change any of them and **Save as…** to keep your own version.
 
+### Sharing a tuning
+A tuning (any profile, including unsaved tweaks) can be shared with anyone running their own Claude de Loon. On the **Tune** tab press **Share this tuning…** and copy the link or the code. The code starts with `LOON1.` and is about 400 characters. The other person presses **Import a shared tuning…** on their own server and pastes the link or the code. The link only opens straight into the import screen on *your* server, so on theirs they paste it. They see a preview first, then either **Add to my tunings** or **Just try it** without saving.
+
+A code holds only the sliders and toggles: nothing about your library, your listening or your server. Codes from other people are treated as untrusted. Only known settings are read, and each one is clamped to the range its slider allows.
+
 ### Feedback the algorithm learns from
 - **Skips**: pressing next before you've heard half the song counts as a skip. Skipped songs sink.
 - **Full plays** feed play count, staleness and artist fatigue.

@@ -288,3 +288,12 @@ def test_unlike():
         assert main.db.track(vid)["liked"] == 1 and calls[-1] == (vid, "LIKE")
     finally:
         yt.rate_song = orig
+
+
+def test_share_and_import():
+    deep = next(p for p in c.get("/api/profiles").json()["profiles"] if p["name"] == "Deep Cuts")
+    code = c.post("/api/share", json={"profile": {**deep, "temperature": 0.8}}).json()["code"]
+    got = c.post("/api/share/open", json={"text": "http://elsewhere:8077/#station=" + code}).json()["profile"]
+    assert got["temperature"] == 0.8 and got["name"] == "Deep Cuts"
+    r = c.post("/api/share/open", json={"text": "nonsense"})
+    assert r.status_code == 400 and "LOON1" in r.json()["detail"]
