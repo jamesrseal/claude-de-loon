@@ -1,0 +1,10 @@
+<?xml version="1.0"?>
+<!-- Maintainer profile for Unraid Community Applications (https://ca.unraid.net/submit/help/repository-info-xml) -->
+<CommunityApplications>
+  <Profile>Claude de Loon is a self-hosted YouTube Music player with a discovery algorithm you tune yourself: deep cuts from your own library, new releases from your artists, and artists you haven't heard yet. It's open source (GPL-3.0); bugs, questions and ideas are welcome on GitHub.</Profile>
+  <Icon>https://raw.githubusercontent.com/jamesrseal/claude-de-loon/main/app/static/icon-192.png</Icon>
+  <WebPage>https://github.com/jamesrseal/claude-de-loon</WebPage>
+  <!-- Once there's a support thread on forums.unraid.net, add it here and as <Support> in unraid/claude-de-loon.xml:
+  <Forum>https://forums.unraid.net/topic/...</Forum>
+  -->
+</CommunityApplications>

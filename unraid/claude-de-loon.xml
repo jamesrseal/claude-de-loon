@@ -4,12 +4,16 @@
   <Repository>ghcr.io/jamesrseal/claude-de-loon:latest</Repository>
   <Registry>https://github.com/jamesrseal/claude-de-loon/pkgs/container/claude-de-loon</Registry>
   <Network>bridge</Network>
+  <Privileged>false</Privileged>
   <Support>https://github.com/jamesrseal/claude-de-loon/issues</Support>
   <Project>https://github.com/jamesrseal/claude-de-loon</Project>
   <WebUI>http://[IP]:[PORT:8077]/</WebUI>
   <Icon>https://raw.githubusercontent.com/jamesrseal/claude-de-loon/main/app/static/icon-192.png</Icon>
   <Overview>A YouTube Music player with a discovery algorithm you tune yourself: deep cuts from your own library, new releases from your artists, and new artists. Friends and family get their own accounts, each with their own YouTube Music library. After the first start, find the setup code in this container's log.</Overview>
   <Category>MediaServer:Music</Category>
+  <Requires>A YouTube Music account for each person who uses it (free or Premium). Demo mode works without one.</Requires>
+  <License>GPL-3.0</License>
+  <TemplateURL>https://raw.githubusercontent.com/jamesrseal/claude-de-loon/main/unraid/claude-de-loon.xml</TemplateURL>
   <Config Name="WebUI" Target="8077" Default="8077" Mode="tcp" Description="Port for the web app" Type="Port" Display="always" Required="true">8077</Config>
   <Config Name="Config" Target="/config" Default="/mnt/user/appdata/claude-de-loon" Mode="rw" Description="Accounts, everyone's libraries and settings. Back this folder up." Type="Path" Display="always" Required="true">/mnt/user/appdata/claude-de-loon</Config>
   <Config Name="Demo mode" Target="DEEPCUT_DEMO" Default="0" Description="1 = a made-up library, to try the app without a YouTube Music account" Type="Variable" Display="advanced" Required="false">0</Config>
