@@ -21,7 +21,15 @@
   <main>
     <!-- NOW PLAYING -->
     <section id="view-now" class="view active">
-      <div class="art-wrap"><div class="art" id="art"></div></div>
+      <div class="art-wrap">
+        <div class="flip" id="flip">
+          <div class="flip-inner">
+            <div class="face art" id="art"></div>
+            <div class="face back" id="scoreFace" aria-label="Why this track?"><div id="scoreBars"></div></div>
+          </div>
+        </div>
+        <button class="ghost sm why-btn" id="btnWhy" aria-pressed="false" hidden>Why this track?</button>
+      </div>
       <div class="meta">
         <h1 id="title">Nothing playing</h1>
         <p id="artist" class="artist">Press play to start your first queue</p>
@@ -53,10 +61,6 @@
         <button class="ghost" id="btnSeed">◎ Session around this</button>
         <button class="ghost" id="btnBlock">⊘ Less of this artist</button>
       </div>
-      <details class="score" id="scoreBox">
-        <summary>Why this track?</summary>
-        <div id="scoreBars"></div>
-      </details>
     </section>
 
     <!-- QUEUE -->

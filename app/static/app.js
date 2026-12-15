@@ -186,9 +186,21 @@
   const signed = (v) => (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(2);
   const RADAR_CAP = "Outside the dashed ring raised this song's score, inside it lowered it. Tap a point for details.";
 
+  // The card under "Why this track?": album art on the front, the radar on the back.
+  function setFlip(on) {
+    $("#flip").classList.toggle("on", on);
+    $("#art").inert = on; // keep focus and screen readers on the visible face
+    $("#scoreFace").inert = !on;
+    $("#btnWhy").textContent = on ? "Show album art" : "Why this track?";
+    $("#btnWhy").setAttribute("aria-pressed", String(on));
+  }
+  $("#btnWhy").onclick = () => setFlip(!$("#flip").classList.contains("on"));
+  setFlip(false);
+
   function renderRadar(t) {
     const box = $("#scoreBars");
-    if (!t || !t.contrib) { box.innerHTML = ""; return; }
+    $("#btnWhy").hidden = !(t && t.contrib);
+    if (!t || !t.contrib) { box.innerHTML = ""; setFlip(false); return; }
     const c = t.contrib;
     const keys = Object.keys(FEATURES).filter((k) => k in c && (c[k] !== 0 || k !== "closeness"));
     const W = 400, H = 290, cx = 200, cy = 145, R = 90, n = keys.length;

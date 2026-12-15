@@ -32,7 +32,7 @@ Each queue slot is filled in two steps. A **profile** controls both, and you can
 
 Hard rules sit on top of the scores. Thumbs-down songs and blocked artists never play. Songs inside the cooldown window are skipped. One artist can't repeat within *artist spacing* slots.
 
-Every queued song shows a **why** line (e.g. *Library · never played · deep cut #23*). On the Now Playing screen, the **Why this track?** panel breaks the score down feature by feature.
+Every queued song shows a **why** line (e.g. *Library · never played · deep cut #23*). On the Now Playing screen, the **Why this track?** button under the album art flips it over to a radar plot that breaks the score down feature by feature. Tap a point for the details.
 
 Five presets are included: **Deep Cuts** (the default), **Never Played**, **Artist Deep Dive**, **Explorer** and **Comfort Food**. Change any of them and **Save as…** to keep your own version.
 
