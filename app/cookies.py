@@ -81,8 +81,10 @@ def save(path: Path, content: str):
         pass
 
 
-def info(path: Path) -> dict:
-    """What Settings shows: never the cookies themselves."""
+def info(path: Path, added: float | None = None, problem: dict | None = None) -> dict:
+    """What Settings shows: never the cookies themselves. `added` is when it was added in Settings
+    (unknown for a file copied in by hand); `refreshed` is when it last changed, which includes
+    yt-dlp saving YouTube's renewed cookies back into it as songs play."""
     try:
         st = path.stat()
     except OSError:
@@ -92,7 +94,7 @@ def info(path: Path) -> dict:
                 if l.strip() and (not l.startswith("#") or l.startswith("#HttpOnly_")))
     except OSError:
         n = None
-    return {"present": True, "added": st.st_mtime, "count": n}
+    return {"present": True, "added": added, "refreshed": st.st_mtime, "count": n, "problem": problem}
 
 
 def _private(host: str) -> bool:

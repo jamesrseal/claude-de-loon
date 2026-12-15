@@ -114,3 +114,88 @@ def test_each_account_has_its_own():
     assert theirs.exists() and not mine.exists() and theirs != mine
     assert root.get("/api/status").json()["cookies"] == {"present": False}
     root.delete(f"/api/users/{u['id']}")
+
+
+# ---- noticing when YouTube stops accepting them
+
+from app import stream  # noqa: E402
+
+
+@pytest.mark.parametrize("messages, private, failed, verdict", [
+    (["The provided YouTube account cookies are no longer valid. They have likely been rotated"], False, False, "rejected"),
+    (["ERROR: [youtube] abc: Private video. If the owner of this video has granted you access, please sign in."], True, True, "rejected"),
+    (["ERROR: [youtube] abc: Private video. please sign in"], False, True, None),  # someone else's private video
+    (["ERROR: [youtube] abc: Sign in to confirm you're not a bot"], False, True, "bot"),
+    (["ERROR: [youtube] abc: Video unavailable"], False, True, None),
+    ([], True, False, None),
+])
+def test_cookie_verdict(messages, private, failed, verdict):
+    assert stream.cookie_verdict(messages, private, failed) == verdict
+
+
+class FakeYDL:
+    """Stands in for yt-dlp: says what `script` says, then succeeds or fails."""
+    script = ([], None)
+
+    def __init__(self, opts):
+        self.opts = opts
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def extract_info(self, url, download=False):
+        warnings, error = FakeYDL.script
+        for w in warnings:
+            self.opts["logger"].warning(w)
+        if error:
+            raise Exception(error)
+        return {"url": "https://example.invalid/a", "ext": "m4a"}
+
+
+def test_settings_show_when_cookies_stop_working(monkeypatch):
+    import yt_dlp
+
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", FakeYDL)
+    sp = main.spaces.get(1)
+    assert root.post("/api/cookies", json={"text": GOOD}).status_code == 200
+    c = root.get("/api/status").json()["cookies"]
+    assert c["added"] and c["problem"] is None and c["refreshed"]
+
+    FakeYDL.script = (["The provided YouTube account cookies are no longer valid."], None)
+    sp.resolver.resolve("song1")  # the song still plays, but the cookies weren't taken
+    p = root.get("/api/status").json()["cookies"]["problem"]
+    assert p["reason"] == "rejected" and p["at"]
+
+    FakeYDL.script = ([], "ERROR: [youtube] gone: Video unavailable")
+    with pytest.raises(Exception):
+        sp.resolver.resolve("gone")
+    assert root.get("/api/status").json()["cookies"]["problem"]["reason"] == "rejected"  # unrelated failure changes nothing
+
+    FakeYDL.script = ([], None)
+    sp.resolver.resolve("song2")  # taken again
+    assert root.get("/api/status").json()["cookies"]["problem"] is None
+
+    FakeYDL.script = ([], "ERROR: [youtube] up1: Private video. please sign in")
+    with pytest.raises(Exception):
+        sp.resolver.resolve("up1", private=True)
+    assert root.get("/api/status").json()["cookies"]["problem"]["reason"] == "rejected"
+
+    assert root.post("/api/cookies", json={"text": GOOD}).status_code == 200  # a fresh file, a fresh start
+    assert root.get("/api/status").json()["cookies"]["problem"] is None
+    root.delete("/api/cookies")
+    assert sp.db.get("cookies_added") is None and sp.db.get("cookies_problem") is None
+    FakeYDL.script = ([], None)
+
+
+def test_no_cookies_file_no_verdicts(monkeypatch):
+    import yt_dlp
+
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", FakeYDL)
+    sp = main.spaces.get(1)
+    FakeYDL.script = (["The provided YouTube account cookies are no longer valid."], None)
+    sp.resolver.resolve("song3")  # anonymous playback: nothing to report
+    assert sp.db.get("cookies_problem") is None
+    FakeYDL.script = ([], None)

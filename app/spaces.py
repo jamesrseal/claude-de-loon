@@ -8,8 +8,10 @@ from before accounts existed carries on as its owner's. Everyone else's lives in
 
 from __future__ import annotations
 
+import logging
 import shutil
 import threading
+import time
 from pathlib import Path
 
 from . import ailabels, config
@@ -17,6 +19,8 @@ from .db import DB
 from .engine import Engine
 from .stream import Resolver
 from .ytm import Syncer, make_client
+
+log = logging.getLogger("deepcut")
 
 
 class Space:
@@ -31,8 +35,19 @@ class Space:
         self._yt = None
         self._lock = threading.Lock()
         self.syncer = Syncer(self.db, self.client)
-        self.resolver = Resolver(self.cookies_file, self.auth_file)
+        self.resolver = Resolver(self.cookies_file, self.auth_file, self._cookies_result)
         self.ai_labels = ailabels.AILabels(self.db, lambda vid: fetch_ai_label(self, vid), shared)
+
+    def _cookies_result(self, verdict):
+        """Remember whether YouTube still takes this person's cookies.txt (shown in Settings)."""
+        problem = self.db.get("cookies_problem")
+        if verdict is None and problem:
+            self.db.put("cookies_problem", None)
+            log.info("account %s: cookies.txt works again", self.uid)
+        elif verdict and (not problem or problem.get("reason") != verdict):
+            self.db.put("cookies_problem", {"reason": verdict, "at": time.time()})
+            log.warning("account %s: cookies.txt %s", self.uid,
+                        "is no longer accepted by YouTube" if verdict == "rejected" else "didn't get past YouTube's bot check")
 
     def client(self):
         """This person's YouTube Music client (None until they connect their account)."""

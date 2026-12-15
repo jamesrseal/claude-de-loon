@@ -1151,14 +1151,35 @@
     catch (e) { toast(e.message); }
   };
   // cookies.txt: read in the browser, sent once to the server, never shown or sent back.
+  const when = (ts) => new Date(ts * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+  const COOKIE_PROBLEM = {
+    rejected: "YouTube stopped accepting your cookies",
+    bot: "YouTube asked to confirm you're not a bot, even with your cookies",
+  };
   function renderCookies(c) {
-    $("#cookieState").textContent = c.present ? "· added" : "· none";
-    $("#cookieStatus").textContent = c.present
-      ? `Added ${new Date(c.added * 1000).toLocaleString()}${c.count ? ` · ${c.count} cookies` : ""}. Every song plays as your account. Add a new file to replace it.`
-      : "";
+    const p = c.present && c.problem;
+    $("#cookieState").textContent = !c.present ? "· none" : p ? "· stopped working" : "· added";
+    $("#cookieState").classList.toggle("bad", !!p);
+    $("#cookieProblem").hidden = !p;
+    if (p) {
+      $("#cookieProblem").textContent = `${COOKIE_PROBLEM[p.reason] || "Your cookies stopped working"} (${when(p.at)}). ` +
+        (p.reason === "bot" ? "A fresh file may help. If it keeps happening, YouTube is limiting your server for now."
+          : "Export a fresh file the same way, then use Replace below.");
+      $("#cookieBox").open = true;
+    }
+    // "refreshed": yt-dlp saves YouTube's renewed cookies back into the file as songs play.
+    const fresh = c.refreshed && (!c.added || c.refreshed - c.added > 60) ? `last refreshed ${when(c.refreshed)}` : "";
+    const parts = [c.added ? `Added ${when(c.added)}` : "", fresh, c.count ? (c.count === 1 ? "1 cookie" : `${c.count} cookies`) : ""].filter(Boolean).join(" · ");
+    $("#cookieStatus").textContent = !c.present ? "" : parts.charAt(0).toUpperCase() + parts.slice(1) + ". Every song plays as your account.";
     $("#cookieStatus").hidden = !c.present;
     $("#btnCookieAdd").textContent = c.present ? "Replace cookies.txt…" : "Add cookies.txt…";
     $("#btnCookieRemove").hidden = !c.present;
+  }
+  function warnCookies(c) { // once per problem, so it's noticed without opening Settings
+    const p = c && c.present && c.problem;
+    if (!p || store.get("cookieWarned", 0) >= p.at) return;
+    store.set("cookieWarned", p.at);
+    toast("Your cookies.txt stopped working. See Settings → YouTube Music");
   }
   $("#btnCookieAdd").onclick = () => $("#cookieFile").click();
   $("#cookieFile").onchange = async (e) => {
@@ -1242,7 +1263,7 @@
       openSharedLink(); // works before your account is connected, too
       const st = await api("status");
       S.settings = st.settings; S.streamKey = st.stream_key || "";
-      applyVolume();
+      applyVolume(); warnCookies(st.cookies);
       await adoptRemoteSession();
       if (!st.connected) { go("settings"); return; }
       if (!st.counts.total && !st.sync.running) { toast("First sync — pulling your library…"); await api("sync", { full: true }); go("settings"); return; }

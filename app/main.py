@@ -416,7 +416,7 @@ def status(request: Request, sp: Me):
         "settings": sp.settings(),
         "stream_key": _stream_key(u),
         "me": _me_info(u),
-        "cookies": cookies.info(sp.cookies_file),
+        "cookies": _cookie_info(sp),
         "version": config.VERSION,
     }
 
@@ -464,6 +464,10 @@ class CookiesIn(BaseModel):
     text: str = Field(max_length=cookies.MAX_BYTES)
 
 
+def _cookie_info(sp: Space) -> dict:
+    return cookies.info(sp.cookies_file, sp.db.get("cookies_added"), sp.db.get("cookies_problem"))
+
+
 @app.post("/api/cookies")
 def cookies_add(request: Request, sp: Me, body: CookiesIn):
     """Add (or replace) this account's cookies.txt. Only a summary ever comes back, never the cookies."""
@@ -473,15 +477,19 @@ def cookies_add(request: Request, sp: Me, body: CookiesIn):
     except cookies.CookieError as e:
         raise HTTPException(400, str(e))
     cookies.save(sp.cookies_file, content)
+    sp.db.put("cookies_added", time.time())
+    sp.db.put("cookies_problem", None)  # a fresh file gets a fresh start
     log.info("account %s added a cookies.txt (%d cookies)", sp.uid, n)
-    return {"ok": True, "cookies": cookies.info(sp.cookies_file)}
+    return {"ok": True, "cookies": _cookie_info(sp)}
 
 
 @app.delete("/api/cookies")
 def cookies_remove(sp: Me):
     sp.cookies_file.unlink(missing_ok=True)
+    sp.db.put("cookies_added", None)
+    sp.db.put("cookies_problem", None)
     log.info("account %s removed its cookies.txt", sp.uid)
-    return {"ok": True, "cookies": cookies.info(sp.cookies_file)}
+    return {"ok": True, "cookies": _cookie_info(sp)}
 
 
 class SyncIn(BaseModel):
@@ -951,7 +959,7 @@ async def stream(sp: Me, vid: str, request: Request):
             if private:
                 log.warning(
                     "upload %s failed: %s — uploads play with your account's cookies: re-paste your headers "
-                    "in Settings, or put an exported cookies.txt in your data folder", vid, e,
+                    "in Settings, or add a cookies.txt there", vid, e,
                 )
             else:
                 log.warning("resolve %s failed: %s", vid, e)

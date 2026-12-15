@@ -89,10 +89,47 @@ def headers_to_cookiefile(auth_file, out) -> bool:
     return True
 
 
+# What yt-dlp says when YouTube won't take the cookies it was given.
+COOKIES_REJECTED = ("cookies are no longer valid", "cookies are invalid")
+BOT_CHECK = ("confirm you're not a bot", "confirm you’re not a bot")
+PRIVATE = ("private video", "please sign in")
+
+
+def cookie_verdict(messages: list[str], private: bool, failed: bool) -> str | None:
+    """From yt-dlp's warnings and error, while using a cookies.txt: 'rejected' (YouTube no longer
+    accepts them), 'bot' (asked to prove it's human anyway), or None (no sign of a problem)."""
+    text = " ".join(messages).lower()
+    if any(m in text for m in COOKIES_REJECTED):
+        return "rejected"
+    if failed and private and any(m in text for m in PRIVATE):
+        return "rejected"  # your own upload, refused as private: the cookies aren't signed in any more
+    if failed and any(m in text for m in BOT_CHECK):
+        return "bot"
+    return None
+
+
+class _Heard:
+    """A yt-dlp logger that keeps its warnings and errors, so they can be checked afterwards."""
+
+    def __init__(self):
+        self.messages: list[str] = []
+
+    def debug(self, msg):
+        pass
+
+    info = debug
+
+    def warning(self, msg):
+        self.messages.append(str(msg))
+
+    error = warning
+
+
 class Resolver:
-    def __init__(self, cookies_file=None, auth_file=None):
+    def __init__(self, cookies_file=None, auth_file=None, on_cookies=None):
         self.cookies_file = cookies_file  # cookies.txt you exported yourself: used for every track
         self.auth_file = auth_file  # browser.json: its cookies are used for your private uploads only
+        self.on_cookies = on_cookies  # told after each use of cookies.txt: None (fine), 'rejected' or 'bot'
         self.cache: dict[str, Resolved] = {}
         self.lock = threading.Lock()
 
@@ -106,6 +143,14 @@ class Resolver:
             if out.exists() and out.stat().st_mtime >= self.auth_file.stat().st_mtime:
                 return out
             return out if headers_to_cookiefile(self.auth_file, out) else None
+
+    def _report(self, verdict: str | None, failed: bool):
+        # A failure that isn't about cookies (a removed video, say) tells us nothing either way.
+        if self.on_cookies and (verdict or not failed):
+            try:
+                self.on_cookies(verdict)
+            except Exception:
+                log.warning("couldn't record how the cookies did", exc_info=True)
 
     def invalidate(self, vid: str):
         with self.lock:
@@ -128,13 +173,23 @@ class Resolver:
             # yt-dlp only enables deno by default; also accept node for installs outside Docker.
             "js_runtimes": {"deno": {}, "node": {}},
         }
-        if self.cookies_file and self.cookies_file.exists():
+        own = bool(self.cookies_file and self.cookies_file.exists())
+        if own:
             opts["cookiefile"] = str(self.cookies_file)
         elif private and (cf := self._upload_cookies()):
             # Regular tracks stay anonymous; only uploads need (and get) your account.
             opts["cookiefile"] = str(cf)
-        with YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(f"https://music.youtube.com/watch?v={vid}", download=False)
+        heard = _Heard()
+        opts["logger"] = heard
+        try:
+            with YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(f"https://music.youtube.com/watch?v={vid}", download=False)
+        except Exception as e:
+            if own:
+                self._report(cookie_verdict(heard.messages + [str(e)], private, failed=True), failed=True)
+            raise
+        if own:
+            self._report(cookie_verdict(heard.messages, private, failed=False), failed=False)
         ext = info.get("audio_ext") or info.get("ext") or "m4a"
         mime = {"m4a": "audio/mp4", "mp4": "audio/mp4", "webm": "audio/webm", "opus": "audio/ogg"}.get(ext, "audio/mp4")
         r = Resolved(

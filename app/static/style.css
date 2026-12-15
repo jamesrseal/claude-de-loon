@@ -265,3 +265,5 @@ details summary { cursor: pointer; color: var(--amber2); }
 }
 #cookieBox { margin-top: 12px; }
 #cookieState { color: var(--ink3); font-size: 13px; }
+#cookieState.bad { color: #ff8a7a; }
+.cookie-problem { color: #ff8a7a; border-left: 3px solid #ff8a7a; padding-left: 10px; }
