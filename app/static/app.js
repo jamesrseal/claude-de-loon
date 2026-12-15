@@ -330,6 +330,32 @@
   };
   $("#btnNext").onclick = () => next(true);
   $("#btnPrev").onclick = prev;
+
+  // Keyboard shortcuts: Space play/pause, → / ← next/previous, ↑ / ↓ volume, M mute.
+  // Ignored while typing, while the ⋮ menu is open, and with Ctrl/Cmd/Alt (browser shortcuts).
+  document.addEventListener("keydown", (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.repeat && e.key === " ") return;
+    if (e.target.closest("input, textarea, select, [contenteditable]") || $("#sheet").open) return;
+    const volBy = (d) => {
+      if (!volWorks) return;
+      vol.value = Math.max(0, Math.min(100, +vol.value + d));
+      if (d > 0) S.muted = false;
+      applyVolume();
+      toast(S.muted || +vol.value === 0 ? "Muted" : `Volume ${vol.value}%`);
+    };
+    const keys = {
+      " ": () => $("#btnPlay").click(),
+      ArrowRight: () => next(true),
+      ArrowLeft: prev,
+      ArrowUp: () => volBy(5),
+      ArrowDown: () => volBy(-5),
+      m: () => { if (volWorks) { $("#btnMute").click(); toast(S.muted ? "Muted" : `Volume ${vol.value}%`); } },
+    };
+    const run = keys[e.key.length === 1 ? e.key.toLowerCase() : e.key];
+    if (!run) return;
+    e.preventDefault(); // no page scrolling, and Space doesn't also press a focused button
+    run();
+  });
   if ("mediaSession" in navigator) {
     const ms = navigator.mediaSession;
     ms.setActionHandler("play", () => audio.play());
