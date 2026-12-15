@@ -173,7 +173,9 @@ class Engine:
         return close
 
     # ------------------------------------------------------------------ scoring
-    def candidates(self, profile: dict, *, seed: dict | None = None, now: float | None = None) -> list[Cand]:
+    def candidates(
+        self, profile: dict, *, seed: dict | None = None, now: float | None = None, hide_ai: bool = False
+    ) -> list[Cand]:
         p = normalize_profile(profile)
         now = now or time.time()
         stats, art_recent, artists, known, blocked, tracks = self._load(p, now)
@@ -186,6 +188,8 @@ class Engine:
         for t in tracks:
             aid = t["artist_id"]
             if aid in blocked:
+                continue
+            if hide_ai and t.get("ai") == 1:  # YouTube labels it as made with generative AI
                 continue
             dur = t["duration"] or 0
             if dur and not (p["min_duration"] <= dur <= p["max_duration"]):
@@ -234,11 +238,12 @@ class Engine:
         recent_artists: list[str] | None = None,
         seed: dict | None = None,
         now: float | None = None,
+        hide_ai: bool = False,
     ) -> list[dict]:
         p = normalize_profile(profile)
         now = now or time.time()
         exclude = set(exclude or ())
-        cands = self.candidates(p, seed=seed, now=now)
+        cands = self.candidates(p, seed=seed, now=now, hide_ai=hide_ai)
 
         cool_since = now - p["cooldown_hours"] * 3600
         cooled = {r["video_id"] for r in self.db.q("SELECT DISTINCT video_id FROM plays WHERE ts>? AND imported=0", (cool_since,))}
@@ -339,8 +344,8 @@ class Engine:
         }
 
     # ------------------------------------------------------------------ stats
-    def pool_sizes(self, profile: dict) -> dict:
+    def pool_sizes(self, profile: dict, hide_ai: bool = False) -> dict:
         sizes = {k: 0 for k in POOLS}
-        for c in self.candidates(profile):
+        for c in self.candidates(profile, hide_ai=hide_ai):
             sizes[c.pool] += 1
         return sizes

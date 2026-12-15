@@ -27,4 +27,5 @@ DEFAULT_SETTINGS = {
     "radio_seeds": 10,  # liked tracks to pull a YT Music radio for, per sync
     "sync_ratings": True,  # thumbs up/down also likes/dislikes in YouTube Music
     "report_history": False,  # add finished plays to your YouTube Music history
+    "hide_ai": True,  # never queue songs YouTube labels as made with generative AI
 }

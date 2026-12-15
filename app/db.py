@@ -18,7 +18,8 @@ CREATE TABLE IF NOT EXISTS tracks(
   rating INTEGER NOT NULL DEFAULT 0,       -- local thumbs: 1 up, -1 down (never play)
   artist_rank INTEGER,                     -- position in artist's popularity list (0 = biggest hit)
   source TEXT, first_seen REAL, updated REAL,
-  upload INTEGER NOT NULL DEFAULT 0        -- 1 = your own upload (private; needs your cookies to play)
+  upload INTEGER NOT NULL DEFAULT 0,       -- 1 = your own upload (private; needs your cookies to play)
+  ai INTEGER, ai_checked REAL              -- YouTube's AI label: 1 yes, 0 no, NULL not checked yet
 );
 CREATE INDEX IF NOT EXISTS tracks_artist ON tracks(artist_id);
 
@@ -70,6 +71,9 @@ class DB:
         cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(tracks)")}
         if "upload" not in cols:
             self.conn.execute("ALTER TABLE tracks ADD COLUMN upload INTEGER NOT NULL DEFAULT 0")
+        for col, typ in (("ai", "INTEGER"), ("ai_checked", "REAL")):
+            if col not in cols:
+                self.conn.execute(f"ALTER TABLE tracks ADD COLUMN {col} {typ}")
 
     # -- generic -----------------------------------------------------------
     def q(self, sql: str, args=()) -> list[sqlite3.Row]:

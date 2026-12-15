@@ -18,7 +18,7 @@ from pydantic import BaseModel
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
-from . import config
+from . import ailabels, config
 from .db import DB, track_dict
 from .engine import PRESETS, Engine, normalize_profile
 from .stream import Resolver
@@ -47,6 +47,15 @@ if config.DEMO:
 syncer = Syncer(db, client)
 resolver = Resolver(config.COOKIES_FILE, config.AUTH_FILE)
 http = httpx.AsyncClient(timeout=httpx.Timeout(20, read=60), follow_redirects=True)
+
+
+async def _fetch_ai_label(vid: str) -> bool | None:
+    if config.DEMO:  # the fake account knows its own "AI" songs; never ask YouTube about demo ids
+        return vid in client().ai_labelled
+    return await ailabels.fetch_label(http, vid)
+
+
+ai_labels = ailabels.AILabels(db, _fetch_ai_label)
 
 @asynccontextmanager
 async def lifespan(_app):
@@ -106,7 +115,8 @@ def status():
     c = db.q(
         """SELECT SUM(in_library) lib, SUM(liked) liked, SUM(upload) uploads, COUNT(*) total,
                   (SELECT COUNT(*) FROM artists WHERE in_library=1) artists,
-                  (SELECT COUNT(*) FROM plays WHERE imported=0) plays
+                  (SELECT COUNT(*) FROM plays WHERE imported=0) plays,
+                  SUM(ai=1) ai_hidden
            FROM tracks"""
     )[0]
     return {
@@ -213,11 +223,29 @@ class QueueIn(BaseModel):
 
 
 @app.post("/api/queue")
-def queue(body: QueueIn):
-    q = engine.build_queue(
-        body.profile, min(body.n, 100), exclude=set(body.exclude), recent_artists=body.recent_artists or None, seed=body.seed
-    )
-    return {"queue": q, "pools": engine.pool_sizes(body.profile)}
+async def queue(body: QueueIn):
+    hide_ai = bool(settings()["hide_ai"])
+
+    def build():
+        return engine.build_queue(
+            body.profile, min(body.n, 100), exclude=set(body.exclude), recent_artists=body.recent_artists or None,
+            seed=body.seed, hide_ai=hide_ai,
+        )
+
+    q = await run_in_threadpool(build)
+    if hide_ai:
+        # Check the picks against YouTube's AI label; if any are labelled, the engine now knows
+        # to skip them, so pick again (a few rounds at most), then drop any that are left.
+        hidden: set[str] = set()
+        for attempt in range(3):
+            flagged = await ai_labels.check([t["video_id"] for t in q])
+            hidden |= flagged
+            if not flagged or attempt == 2:
+                break  # every pick in q has now been checked
+            q = await run_in_threadpool(build)
+        q = [t for t in q if t["video_id"] not in hidden]
+    pools = await run_in_threadpool(engine.pool_sizes, body.profile, hide_ai)
+    return {"queue": q, "pools": pools}
 
 
 class SeedIn(BaseModel):

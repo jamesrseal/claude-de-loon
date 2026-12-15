@@ -80,6 +80,9 @@ class FakeYTMusic:
             for i in range(9)
         ]
         self.history.append(dict(self.uploads[5], played="Today"))
+        # Songs YouTube would label as made with generative AI: one whole artist, plus two library songs.
+        self.ai_labelled = {s["videoId"] for s in self.catalog[self.artists[-1]["id"]]}
+        self.ai_labelled |= {self.library[3]["videoId"], self.library[10]["videoId"]}
         self.r = r
 
     def get_library_songs(self, limit=25, **_):

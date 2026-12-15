@@ -119,11 +119,20 @@ If uploads won't play, paste fresh headers in Settings, or add a `cookies.txt`. 
 
 API calls are paced, and artist data is cached for 14 days, so syncing again is quick.
 
+### Hiding AI music
+**Hide songs YouTube labels as AI-generated** is on by default. It uses the [label YouTube added in Oct 2026](https://blog.youtube/news-and-events/youtube-music-ai-labels/) for songs made primarily with generative AI. YouTube Music's own data doesn't include the label yet, but the YouTube watch page does, so Deepcut checks each song there just before it's queued. If a song is labelled, Deepcut picks another.
+
+- Each check takes about half a second. Up to 6 run at once, and answers are remembered. Unlabelled songs are checked again after 30 days, because labels can be added later.
+- If a check fails, the song is allowed and checked again next time.
+- It only catches songs YouTube has labelled. Plenty of AI music isn't labelled (yet).
+- Songs you pick yourself from search still play. The setting applies to the queues Deepcut builds.
+
 ## Layout
 ```
 app/
   main.py      FastAPI routes, optional password, audio proxy
   engine.py    pools, scoring, sampling, explanations, presets
+  ailabels.py  YouTube's AI label: lazy per-song check before queueing
   ytm.py       ytmusicapi sync: library, likes, history, artist catalogues, related artists, radio
   stream.py    yt-dlp resolver (m4a first so iOS lock-screen playback works)
   db.py        SQLite schema

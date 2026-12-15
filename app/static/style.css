@@ -70,11 +70,24 @@ input[type=range]::-moz-range-thumb { width: 14px; height: 14px; border: 0; bord
 
 .score { margin: 22px 0 30px; border-top: 1px solid var(--line); padding-top: 12px; }
 .score summary { color: var(--ink3); font-size: 13px; cursor: pointer; }
-.bar { display: grid; grid-template-columns: 104px 1fr 44px; gap: 10px; align-items: center; font-size: 12px; color: var(--ink2); margin: 6px 0; }
-.bar .track { height: 6px; background: var(--bg3); border-radius: 3px; position: relative; }
-.bar .fill { position: absolute; top: 0; bottom: 0; border-radius: 3px; background: var(--amber); }
-.bar .fill.neg { background: var(--bad); }
-.bar b { font-weight: 500; text-align: right; font-variant-numeric: tabular-nums; }
+.radar { display: block; width: 100%; height: auto; max-width: 420px; margin: 8px auto 0; overflow: visible; stroke: none; stroke-width: 1; } /* undo the global icon svg rule */
+.radar text { font: 13px var(--sans); }
+.radar .nm { fill: var(--ink2); }
+.radar .val { fill: var(--ink); font-weight: 500; font-variant-numeric: tabular-nums; }
+.radar .zl { fill: var(--ink3); font-size: 11px; }
+.radar .ring { fill: none; stroke: var(--line); }
+.radar .spokes line { stroke: var(--line); }
+.radar .negzone { fill: rgba(217, 101, 79, .07); }
+.radar .zero { fill: none; stroke: var(--ink3); stroke-dasharray: 3 4; }
+.radar .area { fill: rgba(232, 163, 61, .16); stroke: var(--amber); stroke-width: 2; stroke-linejoin: round; }
+.radar .dot { fill: var(--amber); stroke: var(--bg); stroke-width: 2; transform-box: fill-box; transform-origin: center; transition: transform .12s; }
+.radar .dot.neg { fill: var(--bad); }
+.radar .dot.nil { fill: var(--ink3); }
+.radar .hit { fill: transparent; cursor: pointer; }
+.radar .pt { outline: none; }
+.radar .pt.on .dot, .radar .pt:hover .dot { transform: scale(1.45); }
+.radar .pt:focus-visible .hit { stroke: var(--amber2); stroke-width: 1.5; }
+.radar-cap { font-size: 12px; color: var(--ink2); text-align: center; min-height: 2.9em; margin: 4px auto 0; max-width: 420px; }
 
 /* lists */
 h2 { font: 600 18px var(--serif); margin: 0; }
@@ -110,7 +123,7 @@ h3 { font: 600 13px var(--sans); text-transform: uppercase; letter-spacing: .8px
 .slider { margin: 12px 0; }
 .slider .lab { display: flex; justify-content: space-between; font-size: 14px; }
 .slider .lab b { font-weight: 500; color: var(--amber2); font-variant-numeric: tabular-nums; }
-.slider .hint { font-size: 12px; color: var(--ink3); margin-top: -2px; }
+.slider .hint { font-size: 12px; color: var(--ink2); margin-top: -2px; }
 .pools { font-size: 12px; color: var(--ink3); }
 .toggle { display: flex; gap: 10px; align-items: center; margin: 14px 0; font-size: 14px; }
 .toggle input { width: 18px; height: 18px; accent-color: var(--amber); }
@@ -129,6 +142,8 @@ details summary { cursor: pointer; color: var(--amber2); }
 .stat span { font-size: 12px; color: var(--ink3); }
 .stats .wide { grid-column: 1 / -1; font-size: 13px; color: var(--ink2); }
 .num { display: flex; justify-content: space-between; align-items: center; margin: 8px 0; font-size: 14px; }
+.num { gap: 12px; }
+.num .hint { display: block; font-size: 12px; color: var(--ink2); }
 .num input[type=number] { width: 80px; background: var(--bg3); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; color: var(--ink); font: inherit; }
 
 /* tabs */

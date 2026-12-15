@@ -190,6 +190,7 @@ def test_old_databases_get_the_upload_column(tmp_path):
     assert db.q("SELECT upload FROM tracks WHERE video_id='v'")[0]["upload"] == 0
     db.upsert_track({"video_id": "v", "title": "T"}, upload=True)
     assert db.q("SELECT upload FROM tracks WHERE video_id='v'")[0]["upload"] == 1
+    assert db.q("SELECT ai, ai_checked FROM tracks WHERE video_id='v'")[0]["ai"] is None
 
 
 def test_upload_cookies_come_from_pasted_headers(tmp_path):
@@ -214,3 +215,12 @@ def test_upload_cookies_come_from_pasted_headers(tmp_path):
     assert "SAPISID\tnew" in res._upload_cookies().read_text()
     # nothing usable -> no cookie file
     assert Resolver(None, tmp_path / "missing.json")._upload_cookies() is None
+
+
+def test_hide_ai_skips_labelled_songs(world):
+    db, yt, eng = world
+    lib = next(iter(yt.ai_labelled & {s["videoId"] for s in yt.library}))
+    db.x("UPDATE tracks SET ai=1 WHERE video_id=?", (lib,))
+    p = normalize_profile({"mix": {"library": 100, "known_artists": 0, "new_artists": 0}, "artist_spacing": 0})
+    assert lib not in {c.track["video_id"] for c in eng.candidates(p, hide_ai=True)}
+    assert lib in {c.track["video_id"] for c in eng.candidates(p, hide_ai=False)}

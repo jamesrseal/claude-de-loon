@@ -4,32 +4,33 @@
   const $ = (s) => document.querySelector(s);
   const audio = $("#audio");
 
+  // Hints say what each control is, then what turning it up does.
   const FEATURES = {
-    staleness: ["Unheard lately", "Songs you haven't heard in ages rise", 0, 3],
-    rarity: ["Few plays", "Never/rarely played songs rise", 0, 3],
-    depth: ["Deep cut", "Songs far down the artist's popularity list rise (negative = favour hits)", -2, 3],
-    liked: ["Liked", "Songs you've liked or thumbed up rise", 0, 3],
-    artist_fatigue: ["Artist fatigue", "Penalty for artists you've played a lot lately", 0, 3],
-    skips: ["Skip penalty", "Penalty for songs you tend to skip", 0, 3],
-    closeness: ["Near the seed", "In a session, how strongly to stay near the seed", 0, 3],
+    staleness: ["Unheard lately", "Songs you haven't heard in ages rise · higher = they rise faster", 0, 3],
+    rarity: ["Few plays", "Never or rarely played songs rise · higher = they rise faster", 0, 3],
+    depth: ["Deep cut", "Songs far down an artist's popularity list rise · higher = deeper cuts, below 0 = more hits", -2, 3],
+    liked: ["Liked", "Songs you've liked or thumbed up rise · higher = more favourites, 0 = likes don't count", 0, 3],
+    artist_fatigue: ["Artist fatigue", "Artists you've played a lot lately sink · higher = they sink further, for more variety", 0, 3],
+    skips: ["Skip penalty", "Songs you tend to skip sink · higher = they sink faster", 0, 3],
+    closeness: ["Near the seed", "In a session, the songs closest to the seed rise · higher = stays tighter around the seed", 0, 3],
   };
   const POOLS = {
-    library: ["Your library", "Songs you saved or liked", "var(--lib)"],
-    known_artists: ["Your artists, unsaved", "Catalogue tracks by artists you already have", "var(--known)"],
-    new_artists: ["New artists", "Related artists and radio finds you've never saved", "var(--new)"],
+    library: ["Your library", "Songs you saved, liked or uploaded · higher = a bigger share of the queue, 0 = none", "var(--lib)"],
+    known_artists: ["Your artists, unsaved", "Catalogue songs by artists you already have · higher = a bigger share, 0 = none", "var(--known)"],
+    new_artists: ["New artists", "Related artists and radio finds you've never saved · higher = a bigger share, 0 = none", "var(--new)"],
   };
   const FEEL = {
-    temperature: ["Adventure", "0 = always the top-scored song · 1 = loose and surprising", 0, 1, 0.05],
-    artist_spacing: ["Artist spacing", "Songs before the same artist can repeat", 0, 10, 1],
-    cooldown_hours: ["Repeat cooldown (hours)", "Don't replay a song within this window", 0, 336, 6],
-    staleness_days: ["'Stale' after (days)", "How long until a song counts as fully forgotten", 5, 365, 5],
-    fatigue_days: ["Fatigue window (days)", "How far back artist fatigue looks", 1, 60, 1],
+    temperature: ["Adventure", "How loosely picks follow the scores · higher = more surprising, 0 = always the top-scored song", 0, 1, 0.05],
+    artist_spacing: ["Artist spacing", "Songs before the same artist can repeat · higher = more artists in between", 0, 10, 1],
+    cooldown_hours: ["Repeat cooldown (hours)", "How long before a played song can come back · higher = fewer repeats", 0, 336, 6],
+    staleness_days: ["'Stale' after (days)", "How long until a song counts as fully forgotten · higher = 'Unheard lately' builds up more slowly", 5, 365, 5],
+    fatigue_days: ["Fatigue window (days)", "How far back artist fatigue looks · higher = older plays still count against an artist", 1, 60, 1],
   };
   const SYNC_SETTINGS = {
-    expand_artists: "Library artists to explore",
-    catalog_depth: "Songs per artist catalogue",
-    related_per_artist: "Related artists per artist",
-    radio_seeds: "Radio seeds per sync",
+    expand_artists: ["Library artists to explore", "Higher = more of your artists' full catalogues, but a slower sync"],
+    catalog_depth: ["Songs per artist catalogue", "Higher = digs deeper into each catalogue, finding more deep cuts"],
+    related_per_artist: ["Related artists per artist", "Higher = more new artists discovered"],
+    radio_seeds: ["Radio seeds per sync", "Higher = more radio finds each sync"],
   };
 
   // ---------------------------------------------------------------- state
@@ -170,19 +171,77 @@
     artStyle(t, $("#art"));
     $("#btnUp").classList.toggle("on", !!t && (t.rating > 0 || !!t.liked));
     $("#btnDown").classList.toggle("on", !!t && t.rating < 0);
-    const bars = $("#scoreBars");
-    if (t && t.contrib) {
-      const max = Math.max(1, ...Object.values(t.contrib).map(Math.abs));
-      bars.innerHTML = Object.entries(t.contrib).filter(([k, v]) => v !== 0 || k !== "closeness").map(([k, v]) => `
-        <div class="bar"><span>${FEATURES[k][0]}</span><div class="track"><div class="fill ${v < 0 ? "neg" : ""}" style="left:${v < 0 ? 50 - (50 * -v) / max : 50}%;width:${(50 * Math.abs(v)) / max}%"></div></div><b>${v > 0 ? "+" : ""}${v.toFixed(2)}</b></div>`).join("") +
-        `<p class="desc">Pool: ${POOLS[t.pool][0]} · total score ${t.score.toFixed(2)}</p>`;
-    } else bars.innerHTML = "";
+    renderRadar(t);
     if ("mediaSession" in navigator && t) {
       navigator.mediaSession.metadata = new MediaMetadata({
         title: t.title, artist: t.artist || "", album: t.album || "",
         artwork: t.thumb ? [{ src: big(t.thumb), sizes: "600x600", type: "image/jpeg" }] : [],
       });
     }
+  }
+
+  // "Why this track?" radar. Each spoke is one feature's contribution to the score. The dashed
+  // ring is zero: outside it raised the score, inside it (toward the centre) lowered it.
+  const PENALTIES = new Set(["artist_fatigue", "skips"]);
+  const signed = (v) => (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(2);
+  const RADAR_CAP = "Outside the dashed ring raised this song's score, inside it lowered it. Tap a point for details.";
+
+  function renderRadar(t) {
+    const box = $("#scoreBars");
+    if (!t || !t.contrib) { box.innerHTML = ""; return; }
+    const c = t.contrib;
+    const keys = Object.keys(FEATURES).filter((k) => k in c && (c[k] !== 0 || k !== "closeness"));
+    const W = 400, H = 290, cx = 200, cy = 145, R = 90, n = keys.length;
+    const max = Math.max(1, ...keys.map((k) => Math.abs(c[k])));
+    const ang = (i) => -Math.PI / 2 + (2 * Math.PI * i) / n;
+    const at = (i, r) => [cx + r * Math.cos(ang(i)), cy + r * Math.sin(ang(i))];
+    const rad = (v) => R * (0.5 + (0.5 * v) / max); // -max at the centre, 0 on the ring, +max at the rim
+    const xy = ([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`;
+
+    const spokes = keys.map((_, i) => { const [x, y] = at(i, R); return `<line x1="${cx}" y1="${cy}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}"/>`; }).join("");
+    const area = keys.map((k, i) => xy(at(i, rad(c[k])))).join(" ");
+    const points = keys.map((k, i) => {
+      const [x, y] = at(i, rad(c[k]));
+      return `<g class="pt" data-k="${k}" tabindex="0" role="button" aria-label="${FEATURES[k][0]} ${signed(c[k])}">
+        <circle class="hit" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="16"/><circle class="dot${c[k] < 0 ? " neg" : c[k] === 0 ? " nil" : ""}" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="4.5"/></g>`;
+    }).join("");
+    const labels = keys.map((k, i) => {
+      const a = ang(i), [x, y] = at(i, R + 14);
+      const anchor = Math.abs(Math.cos(a)) < 0.3 ? "middle" : Math.cos(a) > 0 ? "start" : "end";
+      const dy = Math.sin(a) < -0.3 ? -17 : Math.sin(a) > 0.3 ? 12 : -3;
+      return `<text x="${x.toFixed(1)}" y="${(y + dy).toFixed(1)}" text-anchor="${anchor}"><tspan class="nm">${FEATURES[k][0]}</tspan><tspan class="val" x="${x.toFixed(1)}" dy="15">${signed(c[k])}</tspan></text>`;
+    }).join("");
+
+    box.innerHTML = `
+      <svg class="radar" viewBox="0 0 ${W} ${H}" role="img" aria-label="Score breakdown: ${keys.map((k) => `${FEATURES[k][0]} ${signed(c[k])}`).join(", ")}">
+        <circle class="negzone" cx="${cx}" cy="${cy}" r="${R / 2}"/>
+        <circle class="ring" cx="${cx}" cy="${cy}" r="${R}"/>
+        <g class="spokes">${spokes}</g>
+        <circle class="zero" cx="${cx}" cy="${cy}" r="${R / 2}"/>
+        <text class="zl" x="${cx + 4}" y="${cy - R / 2 - 4}">0</text>
+        <polygon class="area" points="${area}"/>
+        ${points}${labels}
+      </svg>
+      <p class="radar-cap" aria-live="polite">${RADAR_CAP}</p>
+      <p class="desc">Pool: ${POOLS[t.pool][0]} · total score ${t.score.toFixed(2)}</p>`;
+
+    const cap = box.querySelector(".radar-cap");
+    const detail = (k) => {
+      const v = c[k], f = t.features && t.features[k];
+      const what = FEATURES[k][1].split(" · ")[0];
+      if (!f) return `${FEATURES[k][0]} ${signed(v)}: doesn't apply to this song. (${what}.)`;
+      const w = v / ((PENALTIES.has(k) ? -1 : 1) * f);
+      return `${FEATURES[k][0]} ${signed(v)}: this song scores ${f.toFixed(2)} of 1 here, × your weight ${w.toFixed(1)}. (${what}.)`;
+    };
+    box.querySelectorAll(".pt").forEach((g) => {
+      const show = () => { box.querySelectorAll(".pt.on").forEach((o) => o.classList.remove("on")); g.classList.add("on"); cap.textContent = detail(g.dataset.k); };
+      const hide = () => { g.classList.remove("on"); cap.textContent = RADAR_CAP; };
+      g.addEventListener("pointerenter", show);
+      g.addEventListener("click", show);
+      g.addEventListener("focus", show);
+      g.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") hide(); });
+      g.addEventListener("blur", hide);
+    });
   }
 
   audio.addEventListener("play", () => document.body.classList.add("playing"));
@@ -365,16 +424,20 @@
       : "Never synced.";
     $("#btnSync").disabled = $("#btnSyncLib").disabled = sy.running;
     const ss = $("#syncSettings"); ss.innerHTML = "";
-    for (const [k, lab] of Object.entries(SYNC_SETTINGS)) {
+    for (const [k, [lab, hint]] of Object.entries(SYNC_SETTINGS)) {
       const d = document.createElement("label"); d.className = "num";
-      d.innerHTML = `<span>${lab}</span><input type="number" min="0" value="${st.settings[k]}">`;
+      d.innerHTML = `<span>${lab}<small class="hint">${hint}</small></span><input type="number" min="0" value="${st.settings[k]}">`;
       d.querySelector("input").onchange = (e) => api("settings", { [k]: +e.target.value }, "PUT");
       ss.appendChild(d);
     }
-    for (const [k, lab] of [["sync_ratings", "Thumbs up/down also likes/dislikes in YouTube Music"], ["report_history", "Add plays to my YouTube Music history"]]) {
+    const aiLab = "Hide songs YouTube labels as AI-generated" + (st.counts.ai_hidden ? ` (${st.counts.ai_hidden.toLocaleString()} hidden so far)` : "");
+    for (const [k, lab] of [["hide_ai", aiLab], ["sync_ratings", "Thumbs up/down also likes/dislikes in YouTube Music"], ["report_history", "Add plays to my YouTube Music history"]]) {
       const d = document.createElement("label"); d.className = "toggle";
       d.innerHTML = `<input type="checkbox" ${st.settings[k] ? "checked" : ""}><span>${lab}</span>`;
-      d.querySelector("input").onchange = (e) => api("settings", { [k]: e.target.checked }, "PUT");
+      d.querySelector("input").onchange = async (e) => {
+        await api("settings", { [k]: e.target.checked }, "PUT");
+        if (k === "hide_ai") fill(15, true); // re-pick what's queued so the change applies now
+      };
       ss.appendChild(d);
     }
     const s = await api("stats");

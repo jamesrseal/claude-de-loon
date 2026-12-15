@@ -136,3 +136,31 @@ def test_uploads_resolve_with_account_cookies_only(monkeypatch):
     assert c.get("/api/stream/uplTEST0001").status_code == 502
     assert c.get("/api/stream/pubTEST0001").status_code == 502
     assert seen == {"uplTEST0001": True, "pubTEST0001": False}
+
+
+def test_queue_hides_ai_labelled_songs():
+    _sync()
+    yt = main.client()
+    lib_only = {"name": "x", "mix": {"library": 100, "known_artists": 0, "new_artists": 0}, "artist_spacing": 0, "cooldown_hours": 0}
+    everything = {"name": "x", "mix": {"library": 0, "known_artists": 0, "new_artists": 100}, "artist_spacing": 0, "cooldown_hours": 0}
+    assert c.get("/api/status").json()["settings"]["hide_ai"] is True  # on by default
+    for p in (lib_only, everything):
+        for _ in range(3):
+            q = c.post("/api/queue", json={"profile": p, "n": 100}).json()["queue"]
+            assert q and not {t["video_id"] for t in q} & yt.ai_labelled
+    assert c.get("/api/status").json()["counts"]["ai_hidden"] > 0
+
+    # setting off: the labelled songs are candidates again (blocked artists and 👎 aside)
+    allp = {"name": "x", "mix": {"library": 1, "known_artists": 1, "new_artists": 1}}
+    eligible = main.db.q(
+        """SELECT COUNT(*) n FROM tracks t LEFT JOIN artists a ON a.id=t.artist_id
+           WHERE t.ai=1 AND t.rating>=0 AND COALESCE(a.blocked,0)=0"""
+    )[0]["n"]
+    assert eligible > 0
+    on = sum(c.post("/api/queue", json={"profile": allp, "n": 1}).json()["pools"].values())
+    c.put("/api/settings", json={"hide_ai": False})
+    try:
+        off = sum(c.post("/api/queue", json={"profile": allp, "n": 1}).json()["pools"].values())
+    finally:
+        c.put("/api/settings", json={"hide_ai": True})
+    assert off - on == eligible
