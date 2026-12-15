@@ -10,6 +10,7 @@ import hmac
 import html
 import json
 import logging
+import re
 import secrets
 import threading
 import time
@@ -35,6 +36,23 @@ from .stream import fetch_loudness
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 log = logging.getLogger("deepcut")
+
+
+class _HideStreamKeys(logging.Filter):
+    """Access-log lines show each request's path, query and all; a stream key (?k=…) in there
+    would let anyone who reads the log play music as that person, so it's blanked out."""
+
+    KEY = re.compile(r"([?&]k=)[^&\s\"]*")
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(self.KEY.sub(r"\1***", a) if isinstance(a, str) else a for a in record.args)
+        elif isinstance(record.msg, str):
+            record.msg = self.KEY.sub(r"\1***", record.msg)
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(_HideStreamKeys())
 
 STATIC = Path(__file__).parent / "static"
 COOKIE = "loon_session"

@@ -246,3 +246,16 @@ def test_old_password_works_as_the_setup_code(tmp_path, monkeypatch):
         follow_redirects=False,
     )
     assert r.status_code == 303 and fresh.count() == 1
+
+
+def test_stream_keys_stay_out_of_the_log():
+    import logging
+
+    rec = logging.LogRecord(
+        "uvicorn.access", logging.INFO, __file__, 1, '%s - "%s %s HTTP/%s" %d',
+        ("192.168.1.9:5000", "GET", "/api/stream/abc?k=1.9386f688473cc0389ad3c39de0361087&x=1", "1.1", 206), None,
+    )
+    assert main._HideStreamKeys().filter(rec)
+    line = rec.getMessage()
+    assert "9386f688" not in line
+    assert "/api/stream/abc?k=***&x=1" in line and line.endswith("206")
