@@ -31,4 +31,5 @@ DEFAULT_SETTINGS = {
     "auto_sync": True,  # library sync daily, full sync weekly, in the background
     "normalize_volume": True,  # turn loud songs down to YouTube's loudness target
     "crossfade": 0,  # seconds of overlap between songs; 0 = gapless
+    "release_days": 60,  # how long an album or single counts as a new release
 }

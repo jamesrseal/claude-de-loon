@@ -12,12 +12,19 @@ from app import main  # noqa: E402
 c = TestClient(main.app)
 
 
+def _idle(timeout=90):
+    """Wait for any sync to finish (generous, so a busy machine doesn't fail the tests)."""
+    end = time.time() + timeout
+    while main.syncer.status["running"] and time.time() < end:
+        time.sleep(0.05)
+    assert not main.syncer.status["running"], "sync still running"
+
+
 def _sync():
+    _idle()
     assert c.post("/api/sync", json={"full": True}).json()["started"]
-    for _ in range(200):
-        if not c.get("/api/status").json()["sync"]["running"]:
-            break
-        time.sleep(0.1)
+    time.sleep(0.05)
+    _idle()
     st = c.get("/api/status").json()
     assert st["sync"]["stage"] == "done", st
     return st
@@ -228,10 +235,8 @@ def test_auto_sync_starts_what_is_due_and_backs_off():
     main.db.put("last_auto_attempt", 0)
     assert main._auto_sync_tick(now) is None  # nothing due yet
     assert main._auto_sync_tick(now + 2 * 86400) == "library"  # a day later: library sync
-    for _ in range(200):
-        if not main.syncer.status["running"]:
-            break
-        time.sleep(0.05)
+    time.sleep(0.05)
+    _idle()
     assert main._auto_sync_tick(now + 2 * 86400 + 60) is None  # just tried: wait 6 hours
     main.db.put("last_auto_attempt", 0)
     c.put("/api/settings", json={"auto_sync": False})
@@ -239,3 +244,47 @@ def test_auto_sync_starts_what_is_due_and_backs_off():
         assert main._auto_sync_tick(now + 30 * 86400) is None  # switched off
     finally:
         c.put("/api/settings", json={"auto_sync": True})
+
+
+def test_releases():
+    _sync()
+    # earlier tests block an artist and thumb down a song picked at random; undo that here
+    main.db.x("UPDATE artists SET blocked=0")
+    main.db.x("UPDATE tracks SET rating=0 WHERE release_id IS NOT NULL")
+    r = c.get("/api/releases").json()
+    ids = [x["id"] for x in r["releases"]]
+    assert ids == ["MPREdemo1", "MPREdemo5", "MPREdemo2", "MPREdemo3"]  # newest first; the 2018 album isn't new
+    first = r["releases"][0]
+    assert first["yours"] == 1 and [t["video_id"] for t in first["tracks"]] == [f"rel01{k:05d}" for k in range(8)]
+    assert r["releases"][1]["suggested"] == 1  # (and "yours" too, if an earlier test happened to like a song on it)
+
+    assert c.post("/api/releases/MPREdemo1/hide", json={"hidden": True}).json()["ok"]
+    assert "MPREdemo1" not in [x["id"] for x in c.get("/api/releases").json()["releases"]]
+    assert main.db.track("rel0100000")["released"] is None  # no longer counts as new in queues
+    c.post("/api/releases/MPREdemo1/hide", json={"hidden": False})
+    assert main.db.track("rel0100000")["released"] is not None
+    assert c.post("/api/releases/nope/hide", json={}).status_code == 404
+
+    # a song from a new release that you play and then like is one of your finds
+    c.post("/api/event", json={"video_id": "rel0500001", "listened": 200, "duration": 210, "skipped": False})
+    c.post("/api/rate", json={"video_id": "rel0500001", "rating": 1})
+    f = {x["video_id"]: x for x in c.get("/api/finds").json()["tracks"]}
+    assert f["rel0500001"]["source"] == "release"
+
+
+def test_unlike():
+    _sync()
+    vid = main.db.q("SELECT video_id FROM tracks WHERE liked=1 AND rating=0 LIMIT 1")[0]["video_id"]  # liked in YTM
+    calls = []
+    yt = main.client()
+    orig = yt.rate_song
+    yt.rate_song = lambda videoId, rating="INDIFFERENT": calls.append((videoId, rating)) or {}
+    try:
+        assert c.post("/api/rate", json={"video_id": vid, "rating": 0}).json()["rating"] == 0
+        t = main.db.track(vid)
+        assert t["liked"] == 0 and t["rating"] == 0  # un-liked, but not thumbed down
+        assert calls[-1] == (vid, "INDIFFERENT")
+        c.post("/api/rate", json={"video_id": vid, "rating": 1})
+        assert main.db.track(vid)["liked"] == 1 and calls[-1] == (vid, "LIKE")
+    finally:
+        yt.rate_song = orig

@@ -21,7 +21,9 @@ CREATE TABLE IF NOT EXISTS tracks(
   upload INTEGER NOT NULL DEFAULT 0,       -- 1 = your own upload (private; needs your cookies to play)
   ai INTEGER, ai_checked REAL,            -- YouTube's AI label: 1 yes, 0 no, NULL not checked yet
   loudness REAL,                           -- dB above YouTube's loudness target (NULL = not known yet)
-  snoozed_until REAL                       -- "not now": kept out of queues until this time
+  snoozed_until REAL,                      -- "not now": kept out of queues until this time
+  release_id TEXT, release_pos INTEGER,    -- the new release it came from, and its place on it
+  released REAL                            -- when that release came out (NULL = not a tracked release)
 );
 CREATE INDEX IF NOT EXISTS tracks_artist ON tracks(artist_id);
 
@@ -33,7 +35,20 @@ CREATE TABLE IF NOT EXISTS artists(
   related TEXT NOT NULL DEFAULT '[]',      -- JSON list of related artist ids
   via TEXT,                                -- library artist that led us here
   blocked INTEGER NOT NULL DEFAULT 0,
-  fetched REAL
+  fetched REAL,
+  releases_checked REAL                    -- last time we looked at their albums and singles
+);
+
+CREATE TABLE IF NOT EXISTS releases(       -- albums, EPs and singles, for "New releases"
+  id TEXT PRIMARY KEY,                     -- YT Music album id (MPREb_...)
+  title TEXT, kind TEXT,                   -- kind: Album, EP or Single
+  artist_id TEXT, artist TEXT, year INTEGER, thumb TEXT,
+  released REAL,                           -- when its songs came out on YouTube (NULL = not dated yet)
+  first_seen REAL NOT NULL,
+  yours INTEGER NOT NULL DEFAULT 0,        -- by an artist in your library
+  suggested INTEGER NOT NULL DEFAULT 0,    -- on YouTube Music's own "New releases" shelf
+  fetched REAL,                            -- when we pulled in its songs and date
+  hidden INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS plays(
@@ -73,9 +88,13 @@ class DB:
         cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(tracks)")}
         if "upload" not in cols:
             self.conn.execute("ALTER TABLE tracks ADD COLUMN upload INTEGER NOT NULL DEFAULT 0")
-        for col, typ in (("ai", "INTEGER"), ("ai_checked", "REAL"), ("loudness", "REAL"), ("snoozed_until", "REAL")):
+        for col, typ in (("ai", "INTEGER"), ("ai_checked", "REAL"), ("loudness", "REAL"), ("snoozed_until", "REAL"),
+                         ("release_id", "TEXT"), ("release_pos", "INTEGER"), ("released", "REAL")):
             if col not in cols:
                 self.conn.execute(f"ALTER TABLE tracks ADD COLUMN {col} {typ}")
+        if "releases_checked" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(artists)")}:
+            self.conn.execute("ALTER TABLE artists ADD COLUMN releases_checked REAL")
+        self.conn.execute("CREATE INDEX IF NOT EXISTS tracks_release ON tracks(release_id)")
 
     # -- generic -----------------------------------------------------------
     def q(self, sql: str, args=()) -> list[sqlite3.Row]:

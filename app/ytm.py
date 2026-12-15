@@ -19,6 +19,8 @@ from .db import DB
 log = logging.getLogger("deepcut.sync")
 
 ARTIST_TTL = 14 * 86400
+RELEASE_TTL = 3 * 86400  # look at each of your artists' albums and singles every few days
+DAY = 86400
 PAUSE = 0.35  # seconds between artist calls, to be polite
 
 PRIVATE_PREFIX = "FEmusic_library_privately_owned"  # ids of your uploads' artists and albums
@@ -73,6 +75,23 @@ def norm(t: dict) -> dict | None:
         "duration": t.get("duration_seconds") or _dur(t.get("duration")) or _dur(t.get("length")),
         "thumb": thumb,
     }
+
+
+def _year(v) -> int | None:
+    v = str(v or "")
+    return int(v) if v.isdigit() else None
+
+
+def publish_ts(song: dict) -> float | None:
+    """When YouTube published a song. For an artist's official audio that's the release date."""
+    m = ((song or {}).get("microformat") or {}).get("microformatDataRenderer") or {}
+    d = m.get("publishDate") or m.get("uploadDate")
+    if not d:
+        return None
+    try:
+        return datetime.fromisoformat(d).timestamp()
+    except ValueError:
+        return None
 
 
 _MONTHS = {m.lower(): i for i, m in enumerate(calendar.month_name) if m}
@@ -155,6 +174,7 @@ class Syncer:
     def start(self, settings: dict, full: bool = True) -> bool:
         if not self._lock.acquire(blocking=False):
             return False
+        self.status["running"] = True  # now, not when the thread gets going, so callers see it at once
         threading.Thread(target=self._run, args=(settings, full), daemon=True).start()
         return True
 
@@ -173,6 +193,7 @@ class Syncer:
                 self.expand_artists(yt, settings)
                 self.link_artists()  # catalogues may have named artists your uploads credit
                 self.collect_radio(yt, settings)
+            self.check_releases(yt, settings)
             self.status["last"] = time.time()
             self.db.put("last_sync", self.status["last"])
             if full:
@@ -282,6 +303,8 @@ class Syncer:
     def _fetch_artist(self, yt, artist_id: str, depth: int, via: str | None, in_library: bool):
         a = yt.get_artist(artist_id)
         related = [r["browseId"] for r in (a.get("related") or {}).get("results", []) if r.get("browseId")]
+        if in_library:  # the same page lists their albums and singles
+            self.record_releases(artist_id, a)
         thumbs = a.get("thumbnails") or []
         self.db.x(
             """INSERT INTO artists(id,name,in_library,thumb,related,via,fetched) VALUES(?,?,?,?,?,?,?)
@@ -366,3 +389,126 @@ class Syncer:
                 self.db.x("INSERT OR REPLACE INTO edges(src,dst,pos) VALUES(?,?,?)", (vid, n["video_id"], pos))
                 out.append(n["video_id"])
         return out
+
+    # -- stage 4: new releases -------------------------------------------------------
+    def check_releases(self, yt, s: dict, now: float | None = None):
+        """Look for new albums, EPs and singles, on your artists' pages and on YouTube Music's own
+        "New releases" shelf, then date the recent ones and pull in their songs."""
+        now = now or time.time()
+        since = now - float(s.get("release_days") or 60) * DAY
+        self._stage("new releases")
+        try:
+            self.home_releases(yt, now)
+        except Exception:  # the shelf is a bonus
+            log.warning("couldn't read the New releases shelf", exc_info=True)
+        due = self.db.q(
+            """SELECT a.id FROM artists a LEFT JOIN tracks t ON t.artist_id=a.id AND t.in_library=1
+               WHERE a.in_library=1 AND a.blocked=0 AND a.id NOT LIKE ?
+                 AND (a.releases_checked IS NULL OR a.releases_checked<?)
+               GROUP BY a.id ORDER BY COUNT(t.video_id) DESC""",
+            (NAME_PREFIX + "%", now - RELEASE_TTL),
+        )
+        for i, r in enumerate(due):
+            self._stage(f"new releases: artist {i + 1}/{len(due)}")
+            try:
+                self.record_releases(r["id"], yt.get_artist(r["id"]), now)
+            except Exception:
+                log.warning("releases for %s failed", r["id"], exc_info=True)
+            time.sleep(PAUSE)
+        # Only YouTube's year is free; a release from this year (or last, early in the year)
+        # costs two calls to date exactly, so we don't date anything older.
+        todo = self.db.q(
+            "SELECT * FROM releases WHERE fetched IS NULL AND hidden=0 AND (year IS NULL OR year>=?) ORDER BY year DESC",
+            (datetime.fromtimestamp(since).year,),
+        )
+        for i, r in enumerate(todo):
+            self._stage(f"new releases: dating {i + 1}/{len(todo)}")
+            try:
+                self.fetch_release(yt, dict(r))
+            except Exception:
+                log.warning("release %s failed", r["id"], exc_info=True)
+            time.sleep(PAUSE)
+        self.db.put("releases_checked", now)
+
+    def _add_release(self, bid, title, kind, artist_id, artist, year, thumbs, now, *, released=None, suggested=False):
+        self.db.x(
+            """INSERT INTO releases(id,title,kind,artist_id,artist,year,thumb,released,first_seen,yours,suggested)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?)
+               ON CONFLICT(id) DO UPDATE SET yours=MAX(releases.yours, excluded.yours),
+                 suggested=MAX(releases.suggested, excluded.suggested),
+                 year=COALESCE(releases.year, excluded.year), thumb=COALESCE(releases.thumb, excluded.thumb)""",
+            (bid, title, kind, artist_id, artist, year, thumbs[-1]["url"] if thumbs else None, released, now,
+             1 if artist_id in self._library_artists() else 0, 1 if suggested else 0),
+        )
+
+    def _library_artists(self) -> set[str]:
+        return {r["id"] for r in self.db.q("SELECT id FROM artists WHERE in_library=1")}
+
+    def record_releases(self, artist_id: str, a: dict, now: float | None = None):
+        """Note the albums and singles on an artist's page. The first look at an artist only
+        records what's there; anything that turns up on a later look is new, even if YouTube
+        can't tell us its exact date."""
+        now = now or time.time()
+        row = self.db.q("SELECT releases_checked FROM artists WHERE id=?", (artist_id,))
+        first_look = not (row and row[0]["releases_checked"])
+        known = {r["id"] for r in self.db.q("SELECT id FROM releases WHERE artist_id=?", (artist_id,))}
+        recent = datetime.fromtimestamp(now).year - 1
+        for section in ("albums", "singles"):
+            for x in (a.get(section) or {}).get("results") or []:
+                bid = x.get("browseId")
+                if not bid or is_private(bid):
+                    continue
+                self._add_release(
+                    bid, x.get("title"), x.get("type") or ("Single" if section == "singles" else "Album"),
+                    artist_id, a.get("name"), _year(x.get("year")), x.get("thumbnails") or [], now,
+                    # a back-catalogue album added years later isn't a new release
+                    released=None if first_look or bid in known or (_year(x.get("year")) or 9999) < recent else now,
+                )
+        self.db.x("UPDATE artists SET releases_checked=? WHERE id=?", (now, artist_id))
+
+    def home_releases(self, yt, now: float):
+        """YouTube Music's own "New releases" shelf (personalised when you're signed in)."""
+        mine = self._library_artists()
+        for shelf in yt.get_home(limit=20) or []:
+            if "new release" not in (shelf.get("title") or "").lower():
+                continue
+            for x in shelf.get("contents") or []:
+                bid = x.get("browseId") or ""
+                if not bid.startswith("MPRE"):
+                    continue
+                arts = [a for a in x.get("artists") or [] if a.get("id")]
+                lead = next((a for a in arts if a["id"] in mine), arts[0] if arts else {})
+                self._add_release(
+                    bid, x.get("title"), x.get("type") or "Album", lead.get("id"), lead.get("name"),
+                    _year(x.get("year")), x.get("thumbnails") or [], now, released=now, suggested=True,
+                )
+
+    def fetch_release(self, yt, r: dict):
+        """Pull in a release's songs and date it from when YouTube published them."""
+        alb = yt.get_album(r["id"])
+        thumbs = alb.get("thumbnails") or []
+        tracks = [t for t in alb.get("tracks") or [] if t.get("videoId")]
+        released = None
+        # the first song may be a single that came out months earlier, so check the last one too
+        for vid in dict.fromkeys([tracks[0]["videoId"], tracks[-1]["videoId"]] if tracks else []):
+            ts = publish_ts(yt.get_song(vid))
+            if ts:
+                released = max(released or 0, ts)
+        released = released or r["released"]
+        self.db.x(
+            "UPDATE releases SET released=?, fetched=?, kind=?, year=?, thumb=COALESCE(?, thumb) WHERE id=?",
+            (released, time.time(), alb.get("type") or r["kind"], _year(alb.get("year")) or r["year"],
+             thumbs[-1]["url"] if thumbs else None, r["id"]),
+        )
+        for pos, t in enumerate(tracks):
+            n = norm({**t, "thumbnails": t.get("thumbnails") or thumbs, "album": t.get("album") or alb.get("title")})
+            if not n:
+                continue
+            if not n.get("artist_id") and r["artist_id"]:
+                n["artist_id"], n["artist"] = r["artist_id"], r["artist"]
+            self.db.upsert_track(n, source="release")
+            if released:  # a song on a single and then the album belongs to the newer one
+                self.db.x(
+                    "UPDATE tracks SET release_id=?, release_pos=?, released=? WHERE video_id=? AND (released IS NULL OR released<=?)",
+                    (r["id"], pos, released, n["video_id"], released),
+                )

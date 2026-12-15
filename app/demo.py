@@ -7,7 +7,9 @@ import io
 import math
 import random
 import struct
+import time
 import wave
+from datetime import datetime, timezone
 
 ADJ = "Velvet Paper Copper Hollow Neon Quiet Static Golden Lunar Rust Glass Wild Northern Pale Electric Slow Silver Marble Faded Distant".split()
 NOUN = "Lanterns Harbor Wolves Arcade Orchard Signal Comets Tides Engines Parade Ghosts Rivers Cassettes Pilots Gardens Satellites Motels Canyons Ferns Choir".split()
@@ -84,6 +86,30 @@ class FakeYTMusic:
         self.ai_labelled = {s["videoId"] for s in self.catalog[self.artists[-1]["id"]]}
         self.ai_labelled |= {self.library[3]["videoId"], self.library[10]["videoId"]}
         self.r = r
+        # New releases (also built without `r`): three library artists have something recent,
+        # one has an old album that must never count as new, and YouTube's shelf suggests an
+        # album by an artist you don't have.
+        now = time.time()
+        self.releases = {}
+        for i, a, title, kind, days_ago, n in [
+            (1, lib_artists[1], "Night Drive Sessions", "Album", 4, 8),
+            (2, lib_artists[2], "Golden Hour", "Single", 12, 1),
+            (3, lib_artists[3], "Static Bloom", "EP", 30, 4),
+            (4, lib_artists[4], "Early Recordings", "Album", 3000, 6),
+            (5, self.artists[40], "Lunar Parade", "Album", 6, 7),
+        ]:
+            out = now - days_ago * 86400
+            self.releases[f"MPREdemo{i}"] = {
+                "browseId": f"MPREdemo{i}", "title": title, "type": kind, "artist": a, "published": out,
+                "year": str(time.localtime(out).tm_year),
+                "tracks": [
+                    {"videoId": f"rel{i:02d}{k:05d}", "title": title if n == 1 else f"{title} {k + 1}",
+                     "artists": [{"name": a["name"], "id": a["id"]}], "album": title,
+                     "duration_seconds": 170 + 9 * k, "thumbnails": None, "isAvailable": True}
+                    for k in range(n)
+                ],
+            }
+        self.home_new = ["MPREdemo5", "MPREdemo1"]
 
     def get_library_songs(self, limit=25, **_):
         return self.library
@@ -107,8 +133,30 @@ class FakeYTMusic:
             "channelId": a["id"],
             "thumbnails": [],
             "songs": {"browseId": "VL" + a["id"], "results": self.catalog[a["id"]][:5]},
+            "albums": {"results": self._releases_by(a["id"], single=False)},
+            "singles": {"results": self._releases_by(a["id"], single=True)},
             "related": {"results": [{"browseId": i, "title": next(x["name"] for x in self.artists if x["id"] == i)} for i in self.related[a["id"]]]},
         }
+
+    def _releases_by(self, artist_id, single):
+        return [
+            {"title": x["title"], "type": x["type"] if single else None, "year": x["year"], "browseId": x["browseId"], "thumbnails": []}
+            for x in self.releases.values() if x["artist"]["id"] == artist_id and (x["type"] == "Single") == single
+        ]
+
+    def get_album(self, browseId):
+        x = self.releases[browseId]
+        return {"title": x["title"], "type": x["type"], "year": x["year"], "thumbnails": [], "tracks": x["tracks"]}
+
+    def get_home(self, limit=3):
+        return [
+            {"title": "Listen again", "contents": []},
+            {"title": "New releases", "contents": [
+                {"title": x["title"], "type": x["type"], "browseId": x["browseId"], "thumbnails": [],
+                 "artists": [{"name": x["artist"]["name"], "id": x["artist"]["id"]}]}
+                for x in (self.releases[b] for b in self.home_new)
+            ]},
+        ]
 
     def get_playlist(self, playlistId, limit=100, **_):
         pid = playlistId.removeprefix("VL")
@@ -150,6 +198,10 @@ class FakeYTMusic:
         return {}
 
     def get_song(self, videoId, **_):
+        for x in self.releases.values():
+            if x["published"] and any(t["videoId"] == videoId for t in x["tracks"]):
+                when = datetime.fromtimestamp(x["published"], timezone.utc).isoformat()
+                return {"microformat": {"microformatDataRenderer": {"publishDate": when}}}
         return {}
 
     def add_history_item(self, song):

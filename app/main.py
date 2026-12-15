@@ -264,12 +264,13 @@ class QueueIn(BaseModel):
 
 @app.post("/api/queue")
 async def queue(body: QueueIn):
-    hide_ai = bool(settings()["hide_ai"])
+    st = settings()
+    hide_ai, fresh_days = bool(st["hide_ai"]), float(st["release_days"])
 
     def build():
         return engine.build_queue(
             body.profile, min(body.n, 100), exclude=set(body.exclude), recent_artists=body.recent_artists or None,
-            seed=body.seed, hide_ai=hide_ai,
+            seed=body.seed, hide_ai=hide_ai, fresh_days=fresh_days,
         )
 
     q = await run_in_threadpool(build)
@@ -284,7 +285,7 @@ async def queue(body: QueueIn):
                 break  # every pick in q has now been checked
             q = await run_in_threadpool(build)
         q = [t for t in q if t["video_id"] not in hidden]
-    pools = await run_in_threadpool(engine.pool_sizes, body.profile, hide_ai)
+    pools = await run_in_threadpool(engine.pool_sizes, body.profile, hide_ai, fresh_days)
     return {"queue": q, "pools": pools}
 
 
@@ -363,7 +364,9 @@ class RateIn(BaseModel):
 @app.post("/api/rate")
 def rate(body: RateIn):
     r = max(-1, min(1, body.rating))
-    db.x("UPDATE tracks SET rating=? WHERE video_id=?", (r, body.video_id))
+    # 0 = no opinion: un-liking (or undoing a thumbs down) is not the same as a thumbs down.
+    # Anything but a like also clears the like you made in YouTube Music, as YTM does.
+    db.x("UPDATE tracks SET rating=?, liked=CASE WHEN ?<1 THEN 0 ELSE liked END WHERE video_id=?", (r, r, body.video_id))
     if settings()["sync_ratings"] and client() is not None:
         try:
             client().rate_song(body.video_id, {1: "LIKE", -1: "DISLIKE", 0: "INDIFFERENT"}[r])
@@ -501,16 +504,61 @@ async def session_put(request: Request):
 @app.get("/api/finds")
 def finds():
     """Songs Deepcut brought in from outside your library (artist catalogues, related artists,
-    radio) that you played here and then liked or saved."""
+    radio, new releases) that you played here and then liked or saved."""
     rows = db.q(
         """SELECT t.video_id, t.title, t.artist, t.album, t.thumb, t.source, t.liked, t.in_library,
                   MIN(p.ts) first_played, COUNT(p.id) plays
            FROM tracks t JOIN plays p ON p.video_id=t.video_id AND p.imported=0
-           WHERE t.source IN ('artist','related','radio') AND t.upload=0
+           WHERE t.source IN ('artist','related','radio','release') AND t.upload=0
              AND (t.liked=1 OR t.in_library=1 OR t.rating=1)
            GROUP BY t.video_id ORDER BY first_played DESC LIMIT 300"""
     )
     return {"tracks": [dict(r) for r in rows]}
+
+
+@app.get("/api/releases")
+def releases():
+    """Albums, EPs and singles out in the last `release_days` days: by your artists, and from
+    YouTube Music's own New releases shelf. Each comes with its songs, in album order."""
+    st = settings()
+    now = time.time()
+    since = now - float(st["release_days"]) * 86400
+    rows = db.q(
+        """SELECT r.* FROM releases r LEFT JOIN artists a ON a.id=r.artist_id
+           WHERE r.hidden=0 AND r.released>=? AND COALESCE(a.blocked,0)=0
+             AND (r.year IS NULL OR r.year>=?)
+           ORDER BY r.released DESC""",
+        (since, time.localtime(since).tm_year),
+    )
+    played = {r["video_id"] for r in db.q("SELECT DISTINCT video_id FROM plays")}
+    out = []
+    for r in rows:
+        tracks = [
+            {**track_dict(t), "played": t["video_id"] in played}
+            for t in db.q(
+                f"""SELECT * FROM tracks WHERE release_id=? AND rating>=0 {"AND COALESCE(ai,0)=0" if st["hide_ai"] else ""}
+                    ORDER BY release_pos""",
+                (r["id"],),
+            )
+        ]
+        if tracks:
+            out.append({**dict(r), "tracks": tracks})
+    return {"releases": out, "days": st["release_days"], "checked": db.get("releases_checked")}
+
+
+class HideIn(BaseModel):
+    hidden: bool = True
+
+
+@app.post("/api/releases/{release_id}/hide")
+def release_hide(release_id: str, body: HideIn):
+    """Hide a release from New releases; its songs also stop counting as new in queues."""
+    r = db.q("SELECT released FROM releases WHERE id=?", (release_id,))
+    if not r:
+        raise HTTPException(404, "No such release")
+    db.x("UPDATE releases SET hidden=? WHERE id=?", (1 if body.hidden else 0, release_id))
+    db.x("UPDATE tracks SET released=? WHERE release_id=?", (None if body.hidden else r[0]["released"], release_id))
+    return {"ok": True}
 
 
 @app.get("/api/loudness/{vid}")

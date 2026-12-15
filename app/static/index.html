@@ -101,6 +101,14 @@
       <ol id="history" class="tracks dim"></ol>
     </section>
 
+    <!-- NEW RELEASES -->
+    <section id="view-new" class="view">
+      <div class="row-head"><h2>New releases</h2><button class="primary sm" id="btnShuffleNew" hidden>▶ Shuffle them all</button></div>
+      <p class="desc" id="newDesc"></p>
+      <div id="relMineBox" hidden><h3>From your artists</h3><ol id="relMine" class="tracks releases"></ol></div>
+      <div id="relSugBox" hidden><h3>Suggested by YouTube Music</h3><ol id="relSug" class="tracks releases"></ol></div>
+    </section>
+
     <!-- TUNE -->
     <section id="view-tune" class="view">
       <div class="chips" id="profileList"></div>
@@ -117,6 +125,7 @@
       <h3>Feel</h3>
       <div id="feelSliders"></div>
       <label class="toggle"><input type="checkbox" id="neverOnly"> <span>Only songs I've never played</span></label>
+      <label class="toggle"><input type="checkbox" id="freshOnly"> <span>Only songs from new releases</span></label>
 
       <div class="btns">
         <button class="primary" id="btnApply">Apply to queue</button>
@@ -187,6 +196,7 @@
   <nav class="tabs">
     <button data-go="now" class="on"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/></svg>Playing</button>
     <button data-go="queue"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg>Queue</button>
+    <button data-go="new"><svg viewBox="0 0 24 24"><path d="M12 3l2.2 5.6L20 9.3l-4.4 3.9L17 19l-5-3-5 3 1.4-5.8L4 9.3l5.8-.7z"/></svg>New<span class="badge" id="newBadge" hidden></span></button>
     <button data-go="tune"><svg viewBox="0 0 24 24"><path d="M6 4v16M12 4v16M18 4v16"/><circle cx="6" cy="14" r="2"/><circle cx="12" cy="8" r="2"/><circle cx="18" cy="16" r="2"/></svg>Tune</button>
     <button data-go="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9 7 7M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></svg>Settings</button>
   </nav>

@@ -245,3 +245,34 @@ def test_snoozed_songs_stay_out_until_they_wake(world):
     db.x("UPDATE tracks SET snoozed_until=? WHERE video_id=?", (time.time() + 3600, vid))
     assert vid not in {c.track["video_id"] for c in eng.candidates(p)}
     assert vid in {c.track["video_id"] for c in eng.candidates(p, now=time.time() + 7200)}
+
+
+def test_new_releases(world):
+    db, yt, eng = world
+    s = Syncer(db, lambda: yt)
+    s.check_releases(yt, {"release_days": 60})
+    rel = {r["id"]: dict(r) for r in db.q("SELECT * FROM releases")}
+    for bid in ("MPREdemo1", "MPREdemo2", "MPREdemo3"):  # recent, by your artists
+        assert rel[bid]["yours"] == 1 and rel[bid]["released"] == pytest.approx(yt.releases[bid]["published"], abs=2)
+    assert rel["MPREdemo5"]["suggested"] == 1 and rel["MPREdemo5"]["yours"] == 0  # YouTube's shelf
+    assert rel["MPREdemo4"]["fetched"] is None and rel["MPREdemo4"]["released"] is None  # 2018: not new
+
+    p = next(x for x in PRESETS if x["name"] == "New Releases")
+    q = eng.build_queue(p, 50)
+    vids = {t["video_id"] for t in q}
+    assert vids and all(v.startswith("rel") and not v.startswith("rel04") for v in vids)
+    assert all("new release" in t["why"] for t in q)
+    # in the everyday profile, a new song beats the same song if it were old
+    new = next(c for c in eng.candidates(DEFAULT_PROFILE) if c.track["video_id"] == "rel0100000")
+    assert new.feats["fresh"] > 0.9 and new.pool == "known_artists"
+    assert all(c.feats["fresh"] == 0 for c in eng.candidates(DEFAULT_PROFILE, fresh_days=2) if c.track["video_id"].startswith("rel01"))
+
+    # an album that turns up later is new, even if YouTube can't date it
+    a = yt.releases["MPREdemo1"]["artist"]
+    yt.releases["MPREdemo9"] = {**yt.releases["MPREdemo2"], "browseId": "MPREdemo9", "title": "Surprise", "artist": a, "type": "Album", "published": None,
+                                 "tracks": [{**yt.releases["MPREdemo2"]["tracks"][0], "videoId": "undated0001", "artists": [{"name": a["name"], "id": a["id"]}]}]}
+    db.x("UPDATE artists SET releases_checked=1 WHERE id=?", (a["id"],))
+    s.check_releases(yt, {"release_days": 60})
+    r9 = db.q("SELECT * FROM releases WHERE id='MPREdemo9'")[0]
+    assert r9["released"] == pytest.approx(time.time(), abs=60)
+    assert db.track("undated0001")["release_id"] == "MPREdemo9"

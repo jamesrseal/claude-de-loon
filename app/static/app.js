@@ -15,6 +15,7 @@
     artist_fatigue: ["Artist fatigue", "Artists you've played a lot lately sink · higher = they sink further, for more variety", 0, 3],
     skips: ["Skip penalty", "Songs you tend to skip sink · higher = they sink faster", 0, 3],
     closeness: ["Near the seed", "In a session, the songs closest to the seed rise · higher = stays tighter around the seed", 0, 3],
+    fresh: ["New release", "Songs from albums and singles that just came out rise · higher = new music comes up more, 0 = no special treatment", 0, 3],
   };
   const POOLS = {
     library: ["Your library", "Songs you saved, liked or uploaded · higher = a bigger share of the queue, 0 = none", "var(--lib)"],
@@ -33,6 +34,7 @@
     catalog_depth: ["Songs per artist catalogue", "Higher = digs deeper into each catalogue, finding more deep cuts"],
     related_per_artist: ["Related artists per artist", "Higher = more new artists discovered"],
     radio_seeds: ["Radio seeds per sync", "Higher = more radio finds each sync"],
+    release_days: ["New release window (days)", "How long an album or single counts as new · higher = older releases still count"],
   };
 
   // ---------------------------------------------------------------- state
@@ -99,6 +101,7 @@
     document.querySelectorAll(".tabs button").forEach((b) => b.classList.toggle("on", b.dataset.go === name));
     if (name === "settings") refreshSettings();
     if (name === "tune") renderTune();
+    if (name === "new") loadReleases(true);
     window.scrollTo(0, 0);
   }
   document.querySelectorAll("[data-go]").forEach((b) => b.addEventListener("click", () => go(b.dataset.go)));
@@ -271,7 +274,7 @@
     $("#btnWhy").hidden = !(t && t.contrib);
     if (!t || !t.contrib) { box.innerHTML = ""; setFlip(false); return; }
     const c = t.contrib;
-    const keys = Object.keys(FEATURES).filter((k) => k in c && (c[k] !== 0 || k !== "closeness"));
+    const keys = Object.keys(FEATURES).filter((k) => k in c && (c[k] !== 0 || !["closeness", "fresh"].includes(k)));
     const W = 400, H = 290, cx = 200, cy = 145, R = 90, n = keys.length;
     const max = Math.max(1, ...keys.map((k) => Math.abs(c[k])));
     const ang = (i) => -Math.PI / 2 + (2 * Math.PI * i) / n;
@@ -475,12 +478,16 @@
 
   async function rate(r) {
     const t = S.current; if (!t) return;
-    const nr = t.rating === r ? 0 : r;
+    // Pressing a lit thumb again takes it back to no opinion. A song you liked in YouTube Music
+    // shows thumbs up lit too, so pressing it un-likes it there as well (if ratings sync).
+    const on = r > 0 ? t.rating > 0 || !!t.liked : t.rating < 0;
+    const nr = on ? 0 : r;
     await api("rate", { video_id: t.video_id, rating: nr });
-    t.rating = nr; if (nr > 0) t.liked = 1;
+    t.rating = nr; t.liked = nr > 0 ? 1 : 0;
     renderNow();
     if (nr < 0) { toast("Won't play that again"); next(true); }
     else if (nr > 0) toast("Liked");
+    else toast(r > 0 ? "Like removed" : "Thumbs down removed");
   }
   $("#btnUp").onclick = () => rate(1);
   $("#btnDown").onclick = () => rate(-1);
@@ -679,12 +686,14 @@
     const fs = $("#feelSliders"); fs.innerHTML = "";
     for (const [k, [lab, hint, min, max, step]] of Object.entries(FEEL)) fs.appendChild(slider("f-" + k, lab, hint, min, max, step, p[k], (v) => (p[k] = v)));
     $("#neverOnly").checked = !!p.never_played_only;
+    $("#freshOnly").checked = !!p.fresh_only;
     $("#btnDelete").classList.toggle("hidden", !(S.profiles.find((x) => x.name === p.name) || {}).custom);
     $("#profileChip").textContent = p.name + (S.dirty ? " •" : "");
     api("queue", { profile: p, n: 0 }).then((r) => {
       $("#poolSizes").textContent = Object.entries(r.pools).map(([k, v]) => `${POOLS[k][0]}: ${v.toLocaleString()}`).join(" · ");
     }).catch(() => {});
   }
+  $("#freshOnly").onchange = (e) => { S.profile.fresh_only = e.target.checked; S.dirty = true; };
   $("#neverOnly").onchange = (e) => { S.profile.never_played_only = e.target.checked; S.dirty = true; };
   $("#profileList").addEventListener("click", (e) => {
     const b = e.target.closest("[data-p]"); if (!b) return;
@@ -725,6 +734,75 @@
     const r = await api("profiles");
     S.profiles = r.profiles; S.active = r.active;
   }
+
+  // ---------------------------------------------------------------- new releases
+  // Albums, EPs and singles from your artists (and YouTube Music's own picks) that just came out.
+  // The badge on the tab counts releases by your artists found since you last looked.
+  function ago(ts) {
+    const d = Math.floor((Date.now() / 1000 - ts) / 86400);
+    return d <= 0 ? "Out today" : d === 1 ? "Out yesterday" : d < 14 ? `Out ${d} days ago` : `Out ${Math.floor(d / 7)} weeks ago`;
+  }
+  async function loadReleases(looking = false) {
+    let r;
+    try { r = await api("releases"); } catch { return; }
+    const seen = store.get("relSeen", 0);
+    const mine = r.releases.filter((x) => x.yours), sug = r.releases.filter((x) => !x.yours);
+    const fresh = mine.filter((x) => x.first_seen > seen).length;
+    $("#newBadge").hidden = looking || !fresh || !seen; // nothing to flag before your first look
+    $("#newBadge").textContent = fresh > 9 ? "9+" : fresh;
+    if (!looking) return;
+    store.set("relSeen", Math.max(seen, ...r.releases.map((x) => x.first_seen)));
+    S.releases = r.releases;
+    const row = (x) => {
+      const i = S.releases.indexOf(x), n = x.tracks.length, played = x.tracks.filter((t) => t.played).length;
+      return `<li data-ri="${i}">${thumbHtml({ thumb: x.thumb, artist: x.artist, title: x.title })}
+        <button class="tt rel-open" data-ropen="${i}" aria-expanded="false" title="Show songs">
+          <div class="t1">${esc(x.title)}</div><div class="t2">${esc(x.artist || "")} · ${esc(x.kind || "Album")}</div>
+          <div class="t3">${ago(x.released)} · ${played ? `${played} of ${n} played` : n === 1 ? "1 song" : `${n} songs`}${seen && x.first_seen > seen ? ' · <b class="new">new</b>' : ""}</div></button>
+        <div class="rel-btns"><button class="ghost sm" data-rplay="${i}">Play</button><button class="ghost sm" data-radd="${i}" title="Add all its songs to the queue">Queue</button><button class="x" data-rhide="${i}" aria-label="Hide ${esc(x.title)}" title="Hide">✕</button></div>
+        <ol class="rel-tracks" hidden>${x.tracks.map((t, k) => `<li><button data-rtrack="${i}:${k}" title="Play next">${t.played ? "✓" : "·"} ${esc(t.title)}</button></li>`).join("")}</ol></li>`;
+    };
+    $("#relMine").innerHTML = mine.map(row).join("");
+    $("#relSug").innerHTML = sug.map(row).join("");
+    $("#relMineBox").hidden = !mine.length; $("#relSugBox").hidden = !sug.length;
+    $("#btnShuffleNew").hidden = !r.releases.length;
+    $("#newDesc").textContent = !r.checked
+      ? "Not checked yet. Each sync looks at your artists' albums and singles (each artist every few days); run one in Settings."
+      : (mine.length ? "" : `Nothing new from your artists in the last ${r.days} days. `) +
+        `Albums, EPs and singles out in the last ${r.days} days. Last checked ${new Date(r.checked * 1000).toLocaleString()}.`;
+  }
+  const relItems = (x) => x.tracks.map((t) => ({ ...t, manual: true, pool: x.yours ? "known_artists" : "new_artists", why: `${x.kind || "Album"}: ${x.title}`, contrib: null }));
+  $("#view-new").addEventListener("click", async (e) => {
+    const b = e.target.closest("button"); if (!b) return;
+    const d = b.dataset;
+    if (d.ropen) {
+      const ol = b.closest("li").querySelector(".rel-tracks");
+      ol.hidden = !ol.hidden; b.setAttribute("aria-expanded", String(!ol.hidden));
+    } else if (d.rplay || d.radd) {
+      const x = S.releases[+(d.rplay || d.radd)], items = relItems(x), ids = new Set(items.map((t) => t.video_id));
+      S.queue = S.queue.filter((q) => !ids.has(q.video_id));
+      if (d.rplay) { S.queue.unshift(...items); skipQuietly(); toast(`Playing “${x.title}”`); return; }
+      let i = 0; while (i < S.queue.length && S.queue[i].manual) i++;
+      S.queue.splice(i, 0, ...items); renderQueue(); persist();
+      if (i === 0) prefetchNext();
+      toast(`Added “${x.title}” to the queue`);
+    } else if (d.rhide) {
+      const x = S.releases[+d.rhide];
+      await api(`releases/${encodeURIComponent(x.id)}/hide`, { hidden: true });
+      toast(`Hid “${x.title}”`); loadReleases(true);
+    } else if (d.rtrack) {
+      const [i, k] = d.rtrack.split(":").map(Number), x = S.releases[i];
+      enqueue(relItems(x)[k], true);
+    }
+  });
+  $("#btnShuffleNew").onclick = async () => {
+    if (S.dirty && !confirm("Discard your unsaved tweaks?")) return;
+    selectProfile("New Releases"); S.seed = null; S.queue = []; // start over, songs you added too
+    await fill(15, true);
+    if (!S.queue.length) return;
+    skipQuietly(); toast("Shuffling new releases");
+    go("now");
+  };
 
   // ---------------------------------------------------------------- settings
   let pollT;
@@ -783,7 +861,7 @@
     clearTimeout(pollT);
     if (sy.running) pollT = setTimeout(refreshSettings, 2000);
   }
-  const FOUND_VIA = { artist: "From your artists' catalogues", related: "From a related artist", radio: "From YT Music radio" };
+  const FOUND_VIA = { artist: "From your artists' catalogues", related: "From a related artist", radio: "From YT Music radio", release: "From a new release" };
   function renderPlaybackSettings(st) {
     const pb = $("#playbackSettings"); pb.innerHTML = "";
     const norm = document.createElement("label"); norm.className = "toggle";
@@ -846,7 +924,7 @@
     } catch {}
   }
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") { if (audio.paused) adoptRemoteSession(); }
+    if (document.visibilityState === "visible") { if (audio.paused) adoptRemoteSession(); loadReleases($("#view-new").classList.contains("active")); }
     else if (S.current) persist(); // leaving the tab: save where we are
   });
 
@@ -879,7 +957,11 @@
     try {
       await loadProfiles();
       const saved = store.get("profile", null);
-      if (saved && S.profiles.some((p) => p.name === saved.name)) { S.profile = saved; $("#profileChip").textContent = saved.name; }
+      const base = saved && S.profiles.find((p) => p.name === saved.name);
+      if (base) { // fill in anything added since this copy was saved (e.g. a new weight)
+        S.profile = { ...base, ...saved, mix: { ...base.mix, ...saved.mix }, weights: { ...base.weights, ...saved.weights } };
+        $("#profileChip").textContent = saved.name;
+      }
       else selectProfile(S.active);
       const sess = store.get("session", null);
       if (sess) { S.queue = sess.queue || []; S.history = sess.history || []; S.current = sess.current; S.seed = sess.seed; S.resumeAt = sess.position || 0; }
@@ -891,6 +973,7 @@
       if (!st.connected) { go("settings"); return; }
       if (!st.counts.total && !st.sync.running) { toast("First sync — pulling your library…"); await api("sync", { full: true }); go("settings"); return; }
       fill();
+      loadReleases();
     } catch (e) { toast(e.message); }
   })();
 })();

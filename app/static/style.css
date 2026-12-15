@@ -197,6 +197,22 @@ details summary { cursor: pointer; color: var(--amber2); }
   padding: 6px 0 calc(6px + var(--safe-b)); }
 .tabs button { display: grid; justify-items: center; gap: 2px; font-size: 11px; color: var(--ink3); padding: 4px 14px; }
 .tabs button.on { color: var(--amber); }
+.tabs button { position: relative; }
+.tabs .badge { position: absolute; top: 0; right: 6px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 99px;
+  background: var(--amber); color: #1b1307; font: 700 10px/16px var(--sans); text-align: center; }
+
+/* new releases */
+.primary.sm { padding: 6px 14px; font-size: 13px; }
+.releases > li { grid-template-columns: 56px 1fr auto; }
+.releases > li > .th { width: 56px; height: 56px; }
+.releases .rel-open { text-align: left; color: inherit; padding: 0; }
+.releases .rel-btns { display: flex; align-items: center; gap: 4px; }
+.releases .new { color: var(--amber); font-weight: 700; }
+.releases .rel-tracks li { display: block; padding: 0; border: 0; }
+.releases .rel-tracks { grid-column: 2 / -1; list-style: none; margin: 0; padding: 0 0 4px; }
+.releases .rel-tracks button { display: block; width: 100%; text-align: left; padding: 5px 0; font-size: 14px; color: var(--ink2);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.releases .rel-tracks button:hover { color: var(--ink); }
 
 .toast { position: fixed; left: 50%; bottom: calc(84px + var(--safe-b)); transform: translate(-50%, 20px); opacity: 0; pointer-events: none;
   background: var(--ink); color: var(--bg); padding: 9px 16px; border-radius: 99px; font-size: 14px; transition: .25s; z-index: 9; max-width: 90vw; text-align: center; }

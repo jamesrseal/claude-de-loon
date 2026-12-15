@@ -18,6 +18,7 @@ A queue is built in two steps, both controlled by a *profile*:
      artist_fatigue  (penalty) how much of that artist you've heard lately
      skips           (penalty) how often you skip it
      closeness       (seeded sessions only) how close it is to the seed
+     fresh           it's from an album or single that came out recently (out today = 1)
 
    A track is then *sampled* with probability proportional to exp(score / temperature):
    low temperature = always the top-scored tracks, high temperature = adventurous.
@@ -40,7 +41,7 @@ from .db import DB
 
 DAY = 86400.0
 POOLS = ("library", "known_artists", "new_artists")
-FEATURES = ("staleness", "rarity", "depth", "liked", "artist_fatigue", "skips", "closeness")
+FEATURES = ("staleness", "rarity", "depth", "liked", "artist_fatigue", "skips", "closeness", "fresh")
 PENALTIES = {"artist_fatigue", "skips"}
 
 DEFAULT_PROFILE = {
@@ -55,6 +56,7 @@ DEFAULT_PROFILE = {
         "artist_fatigue": 1.0,
         "skips": 1.2,
         "closeness": 1.5,
+        "fresh": 1.0,
     },
     "temperature": 0.35,
     "artist_spacing": 4,
@@ -64,6 +66,7 @@ DEFAULT_PROFILE = {
     "min_duration": 60,
     "max_duration": 900,
     "never_played_only": False,
+    "fresh_only": False,  # only songs from new releases
     "boost_artists": {},  # artist_id -> multiplier added to score, e.g. {"UC..": 0.5}
 }
 
@@ -98,6 +101,12 @@ PRESETS = [
         "Mostly artists you've never saved, anchored by a few favourites.",
         mix={"library": 25, "known_artists": 25, "new_artists": 50},
         weights={"depth": 0.2, "liked": 0.6}, temperature=0.5,
+    ),
+    _preset(
+        "New Releases",
+        "Only albums and singles from the last few weeks: your artists first, then YouTube Music's picks.",
+        mix={"library": 10, "known_artists": 70, "new_artists": 20},
+        weights={"fresh": 2.0, "depth": 0.0}, fresh_only=True, artist_spacing=2, temperature=0.5,
     ),
     _preset(
         "Comfort Food",
@@ -174,7 +183,8 @@ class Engine:
 
     # ------------------------------------------------------------------ scoring
     def candidates(
-        self, profile: dict, *, seed: dict | None = None, now: float | None = None, hide_ai: bool = False
+        self, profile: dict, *, seed: dict | None = None, now: float | None = None, hide_ai: bool = False,
+        fresh_days: float = 60,
     ) -> list[Cand]:
         p = normalize_profile(profile)
         now = now or time.time()
@@ -200,6 +210,10 @@ class Engine:
             plays = st["n"] if st else 0
             if p["never_played_only"] and plays:
                 continue
+            age = (now - t["released"]) / DAY if t.get("released") else None
+            fresh = 0.0 if age is None else max(0.0, 1.0 - max(age, 0.0) / max(fresh_days, 1))
+            if p["fresh_only"] and not fresh:
+                continue
             if t["in_library"]:
                 pool = "library"
             elif aid in known:
@@ -223,6 +237,7 @@ class Engine:
                 "artist_fatigue": art_recent.get(aid, 0) / max_recent,
                 "skips": ((st["skips"] or 0) / (plays + 1)) if st else 0.0,
                 "closeness": closeness,
+                "fresh": fresh,
             }
             score = sum((-1 if k in PENALTIES else 1) * w.get(k, 0) * v for k, v in f.items())
             score += float(boosts.get(aid, 0) or 0)
@@ -241,11 +256,12 @@ class Engine:
         seed: dict | None = None,
         now: float | None = None,
         hide_ai: bool = False,
+        fresh_days: float = 60,
     ) -> list[dict]:
         p = normalize_profile(profile)
         now = now or time.time()
         exclude = set(exclude or ())
-        cands = self.candidates(p, seed=seed, now=now, hide_ai=hide_ai)
+        cands = self.candidates(p, seed=seed, now=now, hide_ai=hide_ai, fresh_days=fresh_days)
 
         cool_since = now - p["cooldown_hours"] * 3600
         cooled = {r["video_id"] for r in self.db.q("SELECT DISTINCT video_id FROM plays WHERE ts>? AND imported=0", (cool_since,))}
@@ -289,7 +305,7 @@ class Engine:
             pick = self._softmax_pick(avail[pool], temp)
             by_pool[pool].remove(pick)
             recent.append(pick.track["artist_id"])
-            queue.append(self.explain(pick, p))
+            queue.append(self.explain(pick, p, now))
         return queue
 
     def _weighted_choice(self, items, weights):
@@ -311,10 +327,13 @@ class Engine:
     # ------------------------------------------------------------------ explanations
     POOL_LABEL = {"library": "Library", "known_artists": "Your artist, unsaved", "new_artists": "New artist"}
 
-    def explain(self, c: Cand, p: dict) -> dict:
+    def explain(self, c: Cand, p: dict, now: float | None = None) -> dict:
         t, f, w = c.track, c.feats, p["weights"]
         contrib = {k: round((-1 if k in PENALTIES else 1) * w.get(k, 0) * v, 3) for k, v in f.items()}
         reasons = ["Your upload" if t.get("upload") else self.POOL_LABEL[c.pool]]
+        if f.get("fresh"):
+            days = int(((now or time.time()) - t["released"]) // DAY)
+            reasons.insert(1, "new release · " + ("out today" if days <= 0 else "out yesterday" if days == 1 else f"out {days} days ago"))
         if c.pool == "new_artists" and c.via:
             via = self.db.q("SELECT name FROM artists WHERE id=?", (c.via,))
             if via and via[0]["name"]:
@@ -346,8 +365,8 @@ class Engine:
         }
 
     # ------------------------------------------------------------------ stats
-    def pool_sizes(self, profile: dict, hide_ai: bool = False) -> dict:
+    def pool_sizes(self, profile: dict, hide_ai: bool = False, fresh_days: float = 60) -> dict:
         sizes = {k: 0 for k in POOLS}
-        for c in self.candidates(profile, hide_ai=hide_ai):
+        for c in self.candidates(profile, hide_ai=hide_ai, fresh_days=fresh_days):
             sizes[c.pool] += 1
         return sizes

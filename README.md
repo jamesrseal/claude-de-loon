@@ -31,14 +31,15 @@ Each queue slot is filled in two steps. A **profile** controls both, and you can
 | Artist fatigue *(penalty)* | your recent plays of this artist, relative to your most-played artist | 1.0 |
 | Skip penalty *(penalty)* | how often you skip it | 1.2 |
 | Near the seed | only in a "session around…": radio neighbours, same artist, related artists | 1.5 |
+| New release | from an album, EP or single that came out recently: 1 on release day, falling to 0 at the end of the new-release window | 1.0 |
 
 `score = Σ weight × feature`, and the pick is sampled with probability ∝ `exp(score / adventure)`. Adventure 0 always plays the top-scored song. Higher values loosen it up.
 
-Hard rules sit on top of the scores. Thumbs-down songs and blocked artists never play. Songs inside the cooldown window are skipped. One artist can't repeat within *artist spacing* slots.
+Hard rules sit on top of the scores. Thumbs-down songs and blocked artists never play. (Press a lit thumb again to take it back. Pressing a lit thumbs up un-likes the song, in YouTube Music too, without counting as a thumbs down.) Songs inside the cooldown window are skipped. One artist can't repeat within *artist spacing* slots.
 
 Every queued song shows a **why** line (e.g. *Library · never played · deep cut #23*). On the Now Playing screen, the **Why this track?** button under the album art flips it over to a radar plot that breaks the score down feature by feature. Tap a point for the details.
 
-Five presets are included: **Deep Cuts** (the default), **Never Played**, **Artist Deep Dive**, **Explorer** and **Comfort Food**. Change any of them and **Save as…** to keep your own version.
+Six presets are included: **Deep Cuts** (the default), **Never Played**, **Artist Deep Dive**, **Explorer**, **New Releases** (only songs from new releases) and **Comfort Food**. Change any of them and **Save as…** to keep your own version.
 
 ### Feedback the algorithm learns from
 - **Skips**: pressing next before you've heard half the song counts as a skip. Skipped songs sink.
@@ -61,7 +62,7 @@ Your YT Music history is imported on each sync as a rough "last played" for song
 - **Continue on another device**: your queue and position are saved on the server as you listen. Open Deepcut on another device and it picks up where you left off. Reloading the page also resumes from the same spot.
 - **Cast**: a cast button appears next to ⋮ when your browser finds a Chromecast (Chrome) or an AirPlay device (Safari). On iPhone you can also use AirPlay from Control Center. While casting, songs change without crossfades. If you've set a password, cast devices get a key that unlocks the audio and nothing else. Open the app by IP address rather than `tower`, because a speaker may not know the `tower` name.
 - **If songs stop playing** (usually after YouTube changes something), a banner asks you to update the container. After three failures in a row Deepcut stops, rather than skipping through your whole queue.
-- **Finds** (Settings): songs from outside your library (artist catalogues, related artists, radio) that Deepcut played you and you went on to like or save, with **Save all to a playlist**.
+- **Finds** (Settings): songs from outside your library (artist catalogues, related artists, radio, new releases) that Deepcut played you and you went on to like or save, with **Save all to a playlist**.
 - In the Queue tab's search, a song result has three actions. Tap the song itself to start a session around it. **Play next** puts it at the top of the queue. **Add to queue** puts it after the other songs you've added, ahead of Deepcut's own picks. Songs you add stay when you Reshuffle or apply a new profile.
 
 ## Run it
@@ -142,10 +143,23 @@ If uploads won't play, paste fresh headers in Settings, or add a `cookies.txt`. 
 | Songs per artist catalogue | 100 | How deep into each catalogue to go |
 | Related artists per artist | 3 | New artists explored per library artist |
 | Radio seeds per sync | 10 | Random library songs whose YT Music radio gets sampled |
+| New release window (days) | 60 | How long an album or single counts as new |
 
 API calls are paced, and artist data is cached for 14 days, so syncing again is quick.
 
 **Sync automatically** (on by default) keeps things fresh without pressing anything: a library-only sync daily and a full sync weekly, in the background. If an automatic sync fails, for example because your headers expired, it waits 6 hours before trying again, and the error shows in Settings.
+
+### New releases
+The **New** tab lists albums, EPs and singles that came out within the new-release window, newest first:
+
+- **From your artists**: every artist in your library, which includes the artists of songs you've liked. Each sync looks at the albums and singles on their artist pages, checking each artist every 3 days.
+- **Suggested by YouTube Music**: YouTube Music's own **New releases** shelf from the Home page, which is personalised to your account. Releases on it by your artists go in the first list.
+
+Each release has **Play**, **Queue** and **✕** (hide it; its songs also stop counting as new). Tap a release to see its songs, and tap a song to play it next. **Shuffle them all** switches to the **New Releases** profile and starts playing. A badge on the tab counts releases by your artists found since you last looked.
+
+New songs also turn up in your everyday queues: the **New release** weight lifts them in every profile.
+
+How dates work: YouTube Music only gives a release's year, so for anything from this year (or last year, early in January) Deepcut looks up when YouTube published its songs, which is the release date. That costs a few calls per release, so the first check of a big library can take ten minutes or more. Later checks are much quicker. The first look at an artist records what's already out. Anything that appears on a later look counts as new even if YouTube can't date it, unless its year says it's an old album added late.
 
 ### Hiding AI music
 **Hide songs YouTube labels as AI-generated** is on by default. It uses the [label YouTube added in Oct 2026](https://blog.youtube/news-and-events/youtube-music-ai-labels/) for songs made primarily with generative AI. YouTube Music's own data doesn't include the label yet, but the YouTube watch page does, so Deepcut checks each song there just before it's queued. If a song is labelled, Deepcut picks another.
