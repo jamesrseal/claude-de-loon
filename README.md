@@ -62,16 +62,17 @@ Your YT Music history is imported on each sync as a rough "last played" for song
    Because the repo is private, the image on ghcr.io is private too, so Unraid has to sign in once before it can pull it:
    - On GitHub, open **Settings → Developer settings → Personal access tokens (classic)** and create a token with only the `read:packages` scope.
    - In the Unraid terminal, run `docker login ghcr.io -u jamesrseal` and paste the token as the password. Unraid keeps the login, so updates pull normally after that.
-2. On Unraid, add a container from that image. The easiest way is to install the template from `unraid/deepcut.xml`. Unraid reads user templates from its flash drive, so open the Unraid terminal (the `>_` icon, top right) and paste this block. It's the same XML as `unraid/deepcut.xml`, and it prints nothing if it worked:
+2. On Unraid, add a container from that image. The easiest way is to install the template from `unraid/claude-de-loon.xml`. Unraid reads user templates from its flash drive, so open the Unraid terminal (the `>_` icon, top right) and paste this block. It's the same XML as `unraid/claude-de-loon.xml`, and it prints nothing if it worked:
    ```bash
    mkdir -p /boot/config/plugins/dockerMan/templates-user
-   cat > /boot/config/plugins/dockerMan/templates-user/my-deepcut.xml <<'EOF'
+   cat > /boot/config/plugins/dockerMan/templates-user/my-claude-de-loon.xml <<'EOF'
    <?xml version="1.0"?>
    <Container version="2">
-     <Name>deepcut</Name>
+     <Name>claude-de-loon</Name>
      <Repository>ghcr.io/jamesrseal/deepcut:latest</Repository>
      <Network>bridge</Network>
      <WebUI>http://[IP]:[PORT:8077]/</WebUI>
+     <Icon>http://192.168.1.207:8077/static/icon-192.png</Icon>
      <Overview>YouTube Music player with a discovery algorithm you tune yourself.</Overview>
      <Category>MediaServer:Music</Category>
      <Config Name="WebUI" Target="8077" Default="8077" Mode="tcp" Type="Port" Display="always" Required="true">8077</Config>
@@ -81,12 +82,18 @@ Your YT Music history is imported on each sync as a rough "last played" for song
    </Container>
    EOF
    ```
-   Then go to the **Docker** tab → **Add Container**, pick **deepcut** under **User templates** in the **Template** dropdown, optionally set a **Password** (worth it if the app is reachable from outside your LAN), and click **Apply**.
+   Then go to the **Docker** tab → **Add Container**, pick **claude-de-loon** under **User templates** in the **Template** dropdown, optionally set a **Password** (worth it if the app is reachable from outside your LAN), and click **Apply**.
 
-   To set it up by hand instead, click **Add Container**, set Name to `deepcut` and Repository to `ghcr.io/jamesrseal/deepcut:latest`, and use **Add another Path, Port, Variable…** to add:
+   **The loon icon:** the template's Icon URL points at the icon the app serves itself (the repo is private, so Unraid can't fetch it from GitHub). It assumes your server is at `192.168.1.207`, so change that address if yours is different. Unraid tries to fetch the icon before the container is running, then keeps whatever it saved. If the Docker tab shows a generic icon, wait until the container is running, delete Unraid's saved copy, and hard-refresh the Docker tab (Ctrl+F5). In the command, replace `claude-de-loon` with your container's name if you named it something else:
+   ```bash
+   rm -f /var/lib/docker/unraid/images/claude-de-loon-icon.png /usr/local/emhttp/state/plugins/dynamix.docker.manager/images/claude-de-loon-icon.png
+   ```
+
+   To set it up by hand instead, click **Add Container**, set Name to `claude-de-loon` and Repository to `ghcr.io/jamesrseal/deepcut:latest`, and use **Add another Path, Port, Variable…** to add:
    - port `8077` → `8077`
    - path `/config` → `/mnt/user/appdata/deepcut`
    - variable `DEEPCUT_PASSWORD` (optional)
+   - under **Advanced View**, Icon URL `http://<your-server-ip>:8077/static/icon-192.png`
 3. Open `http://tower:8077` (use your server's name or IP if it isn't `tower`, or click the Deepcut icon on the Docker tab → **WebUI**). Go to **Settings → Connect your account** and paste your headers (steps below). The first full sync starts automatically.
 
 To try it before connecting your account, set `DEEPCUT_DEMO=1`. You get a made-up 60-artist library, and every track plays a short chime.
