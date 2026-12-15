@@ -243,6 +243,14 @@ tests/         engine, API and account tests (run: pytest)
 - The googlevideo audio URLs only work from the IP that requested them, so all audio is proxied through your server.
 - The first track after opening the app takes ~8 seconds to start: yt-dlp needs a few seconds to resolve it, and YouTube's audio URLs only become valid a few seconds after they're issued. The player resolves the next track while the current one plays, so skips and track changes are near-instant after that.
 
+## Why only YouTube Music?
+People ask about Spotify and Apple Music. As of December 2026:
+
+- **Spotify doesn't allow an app like this.** Its [Developer Policy](https://developer.spotify.com/personal/documentation/policy) forbids products integrated with another service's streams, analysing Spotify content, and replacing a core Spotify experience such as choosing what plays next. Its [Developer Terms](https://developer.spotify.com/personal/documentation/terms) forbid keeping a database of Spotify content, which is how Claude de Loon learns your library. Personal apps are also capped at the owner plus 5 users ([access tiers](https://developer.spotify.com/personal/documentation/web-api/concepts/access-tiers)), and Spotify no longer offers related artists or popularity data.
+- **Apple Music is possible, but costly and limited.** Everyone hosting it would need their own $99/year Apple Developer membership and HTTPS ([MusicKit](https://developer.apple.com/musickit/), [license agreement](https://developer.apple.com/support/terms/apple-developer-program-license-agreement/)). Apple Music in a web page stops playing when an iPhone locks. There's also no crossfade, no loudness levelling, and only your last 30–50 plays.
+
+If you'd like to take on Apple Music anyway, start a thread in [Discussions](https://github.com/jamesrseal/claude-de-loon/discussions) first.
+
 ## Community
 - **Questions, ideas and show-and-tell** (including [shared tunings](#sharing-a-tuning)): [Discussions](https://github.com/jamesrseal/claude-de-loon/discussions).
 - **Bugs:** [open an issue](https://github.com/jamesrseal/claude-de-loon/issues/new/choose). Include the version from the bottom of Settings.
