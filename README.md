@@ -1,4 +1,8 @@
-# Deepcut
+# Claude de Loon
+
+<img src="app/static/icon.svg" width="96" alt="">
+
+*(Codename Deepcut: the code, environment variables and Docker image still use `deepcut`.)*
 
 A self-hosted YouTube Music player built on [ytmusicapi](https://github.com/sigma67/ytmusicapi) and yt-dlp. You set the discovery rules yourself. YouTube Music's algorithm keeps playing your most-played songs. Deepcut does the opposite by default and leans toward the songs in your library you never get to.
 

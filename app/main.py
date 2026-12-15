@@ -1,4 +1,4 @@
-"""Deepcut: a self-hosted YouTube Music player with a discovery algorithm you control."""
+"""Claude de Loon (codename Deepcut): a self-hosted YouTube Music player with a discovery algorithm you control."""
 
 import asyncio
 import hashlib
@@ -63,7 +63,7 @@ async def lifespan(_app):
     await http.aclose()
 
 
-app = FastAPI(title="Deepcut", docs_url=None, redoc_url=None, lifespan=lifespan)
+app = FastAPI(title="Claude de Loon", docs_url=None, redoc_url=None, lifespan=lifespan)
 
 
 def settings() -> dict:
@@ -79,10 +79,10 @@ def _token() -> str:
 
 
 LOGIN_HTML = """<!doctype html><meta name=viewport content="width=device-width,initial-scale=1">
-<title>Deepcut</title><style>body{background:#0e0d0c;color:#efe6d8;font:16px system-ui;display:grid;place-items:center;height:100vh;margin:0}
+<title>Claude de Loon</title><link rel=icon href=icon.svg><style>body{background:#0c1019;color:#efe6d8;font:16px system-ui;display:grid;place-items:center;height:100vh;margin:0}
 form{display:grid;gap:12px;width:260px}input,button{font:inherit;padding:12px;border-radius:10px;border:1px solid #3a342c;background:#1a1816;color:inherit}
 button{background:#e8a33d;color:#1a1208;border:0;font-weight:600}</style>
-<form method=post action=login><h2 style="margin:0">Deepcut</h2><input type=password name=password placeholder=Password autofocus><button>Unlock</button></form>"""
+<form method=post action=login><img src=icon.svg alt="" width=64 style="margin:0 auto"><h2 style="margin:0;text-align:center;font-style:italic">claude de <span style="color:#e0473a">loon</span></h2><input type=password name=password placeholder=Password autofocus><button>Unlock</button></form>"""
 
 
 @app.middleware("http")
@@ -90,7 +90,7 @@ async def guard(request: Request, call_next):
     if not config.PASSWORD:
         return await call_next(request)
     path = request.url.path.rstrip("/").rsplit("/", 1)[-1]
-    if path in ("login", "manifest.webmanifest", "icon.svg") or hmac.compare_digest(request.cookies.get("deepcut", ""), _token()):
+    if path in ("login", "manifest.webmanifest", "icon.svg", "favicon-32.png", "icon-180.png", "icon-192.png", "icon-512.png") or hmac.compare_digest(request.cookies.get("deepcut", ""), _token()):
         return await call_next(request)
     if "/api/" in request.url.path:
         return JSONResponse({"detail": "locked"}, status_code=401)
