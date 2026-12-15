@@ -1,0 +1,18 @@
+name: Feature idea
+description: Suggest something new
+labels: [idea]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What would you like to do that you can't now?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How might it work?
+  - type: textarea
+    id: else
+    attributes:
+      label: Anything else? (screenshots, how another app does it)

@@ -7,11 +7,14 @@ from pathlib import Path
 CONFIG_DIR = Path(os.environ.get("DEEPCUT_CONFIG", "/config"))
 CONFIG_DIR.mkdir(parents=True, exist_ok=True)
 
-DB_PATH = CONFIG_DIR / "deepcut.db"
-AUTH_FILE = CONFIG_DIR / "browser.json"  # ytmusicapi browser-auth headers
-COOKIES_FILE = CONFIG_DIR / "cookies.txt"  # optional, Netscape format, for yt-dlp
+# Accounts and sign-in sessions. Each account's own data (deepcut.db, browser.json, cookies.txt)
+# lives in its own folder: see spaces.py. The first account's folder is CONFIG_DIR itself.
+SERVER_DB = CONFIG_DIR / "server.db"
+VERSION = os.environ.get("DEEPCUT_VERSION", "dev")  # set when the Docker image is built
 
 DEMO = os.environ.get("DEEPCUT_DEMO", "") == "1"
+# Before accounts, one shared password guarded the server. If it's still set, it also works as the
+# first-time setup code, so an existing install can be claimed without reading the logs.
 PASSWORD = os.environ.get("DEEPCUT_PASSWORD", "")
 
 _secret_file = CONFIG_DIR / ".secret"

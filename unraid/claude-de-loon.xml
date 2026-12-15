@@ -1,14 +1,16 @@
 <?xml version="1.0"?>
 <Container version="2">
   <Name>claude-de-loon</Name>
-  <Repository>ghcr.io/jamesrseal/deepcut:latest</Repository>
+  <Repository>ghcr.io/jamesrseal/claude-de-loon:latest</Repository>
+  <Registry>https://github.com/jamesrseal/claude-de-loon/pkgs/container/claude-de-loon</Registry>
   <Network>bridge</Network>
+  <Support>https://github.com/jamesrseal/claude-de-loon/issues</Support>
+  <Project>https://github.com/jamesrseal/claude-de-loon</Project>
   <WebUI>http://[IP]:[PORT:8077]/</WebUI>
-  <Icon>http://192.168.1.207:8077/static/icon-192.png</Icon>
-  <Overview>YouTube Music player with a discovery algorithm you tune yourself.</Overview>
+  <Icon>https://raw.githubusercontent.com/jamesrseal/claude-de-loon/main/app/static/icon-192.png</Icon>
+  <Overview>A YouTube Music player with a discovery algorithm you tune yourself: deep cuts from your own library, new releases from your artists, and new artists. Friends and family get their own accounts, each with their own YouTube Music library. After the first start, find the setup code in this container's log.</Overview>
   <Category>MediaServer:Music</Category>
-  <Config Name="WebUI" Target="8077" Default="8077" Mode="tcp" Type="Port" Display="always" Required="true">8077</Config>
-  <Config Name="Config" Target="/config" Default="/mnt/user/appdata/deepcut" Mode="rw" Type="Path" Display="always" Required="true">/mnt/user/appdata/deepcut</Config>
-  <Config Name="Password" Target="DEEPCUT_PASSWORD" Default="" Type="Variable" Display="always" Required="false" Mask="true"></Config>
-  <Config Name="Demo mode" Target="DEEPCUT_DEMO" Default="0" Type="Variable" Display="advanced" Required="false">0</Config>
+  <Config Name="WebUI" Target="8077" Default="8077" Mode="tcp" Description="Port for the web app" Type="Port" Display="always" Required="true">8077</Config>
+  <Config Name="Config" Target="/config" Default="/mnt/user/appdata/claude-de-loon" Mode="rw" Description="Accounts, everyone's libraries and settings. Back this folder up." Type="Path" Display="always" Required="true">/mnt/user/appdata/claude-de-loon</Config>
+  <Config Name="Demo mode" Target="DEEPCUT_DEMO" Default="0" Description="1 = a made-up library, to try the app without a YouTube Music account" Type="Variable" Display="advanced" Required="false">0</Config>
 </Container>

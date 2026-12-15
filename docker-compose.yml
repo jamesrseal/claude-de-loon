@@ -1,12 +1,12 @@
 services:
-  deepcut:
-    image: ghcr.io/jamesrseal/deepcut:latest   # or: build: .
-    container_name: deepcut
+  claude-de-loon:
+    image: ghcr.io/jamesrseal/claude-de-loon:latest   # or: build: .
+    container_name: claude-de-loon
     ports:
       - "8077:8077"
     volumes:
-      - /mnt/user/appdata/deepcut:/config
+      - ./config:/config            # accounts, everyone's libraries and settings: back this up
     environment:
-      - DEEPCUT_PASSWORD=change-me      # strongly recommended if it's reachable outside your LAN
-      # - DEEPCUT_DEMO=1                # try it with a fake library first
+      - TZ=Etc/UTC                  # your time zone, e.g. Europe/London
+      # - DEEPCUT_DEMO=1            # try it with a made-up library first
     restart: unless-stopped

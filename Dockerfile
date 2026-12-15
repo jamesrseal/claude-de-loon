@@ -9,7 +9,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app
 
-ENV DEEPCUT_CONFIG=/config PYTHONUNBUFFERED=1
+# The release (or main-<commit>) this image was built from, shown at the bottom of Settings.
+ARG VERSION=dev
+ENV DEEPCUT_CONFIG=/config PYTHONUNBUFFERED=1 DEEPCUT_VERSION=$VERSION
 VOLUME /config
 EXPOSE 8077
 HEALTHCHECK --interval=60s --timeout=5s CMD python -c "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8077/manifest.webmanifest')"

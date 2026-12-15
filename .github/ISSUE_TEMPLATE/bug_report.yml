@@ -1,0 +1,40 @@
+name: Bug report
+description: Something isn't working
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Shown at the bottom of Settings (for example main-1a2b3c4 or 1.2.0)
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How do you run it?
+      options: [Unraid, Docker / Docker Compose, Without Docker, Other]
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: "1. Go to …\n2. Press …\n3. See …"
+  - type: textarea
+    id: logs
+    attributes:
+      label: Server log
+      description: From `docker logs claude-de-loon` (on Unraid, the container's Logs). Remove anything personal first, such as usernames.
+      render: text
+  - type: input
+    id: device
+    attributes:
+      label: Browser and device
+      placeholder: e.g. Safari on iPhone 15, Chrome on Windows

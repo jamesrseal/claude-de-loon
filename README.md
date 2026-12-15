@@ -2,11 +2,11 @@
 
 <img src="app/static/icon.svg" width="96" alt="">
 
-*(Codename Deepcut: the code, environment variables and Docker image still use `deepcut`.)*
+*(Codename Deepcut: environment variables such as `DEEPCUT_DEMO`, and parts of the code, still use `deepcut`.)*
 
 A self-hosted YouTube Music player built on [ytmusicapi](https://github.com/sigma67/ytmusicapi) and yt-dlp. You set the discovery rules yourself. YouTube Music's algorithm keeps playing your most-played songs. Deepcut does the opposite by default and leans toward the songs in your library you never get to.
 
-Runs as one Docker container, works as a phone web app with lock-screen controls, and stores everything in a single SQLite file.
+Runs as one Docker container and works as a phone web app with lock-screen controls. One server can host [friends and family](#friends-and-family), each with their own account and their own YouTube Music library.
 
 ## How the algorithm works
 
@@ -65,59 +65,105 @@ Your YT Music history is imported on each sync as a rough "last played" for song
 - **Gapless playback and crossfade**: the next song loads in the background during the last ~25 seconds of the current one, so songs follow on with no gap. Set **Crossfade** in Settings → Playback to overlap and fade them instead. Not on iPhone or iPad, which don't let web pages change the volume.
 - **Even out loudness** (Settings → Playback, on by default): YouTube measures every song's loudness, and Deepcut turns loud songs down to YouTube's target level, as YouTube does. That matters more here, because Deepcut mixes old recordings with modern masters. Quiet songs are left alone. Not on iPhone or iPad.
 - **Continue on another device**: your queue and position are saved on the server as you listen. Open Deepcut on another device and it picks up where you left off. Reloading the page also resumes from the same spot.
-- **Cast**: a cast button appears next to ⋮ when your browser finds a Chromecast (Chrome) or an AirPlay device (Safari). On iPhone you can also use AirPlay from Control Center. While casting, songs change without crossfades. If you've set a password, cast devices get a key that unlocks the audio and nothing else. Open the app by IP address rather than `tower`, because a speaker may not know the `tower` name.
+- **Cast**: a cast button appears next to ⋮ when your browser finds a Chromecast (Chrome) or an AirPlay device (Safari). On iPhone you can also use AirPlay from Control Center. While casting, songs change without crossfades. Cast devices get a key that unlocks your audio and nothing else. Open the app by IP address rather than by the server's name, because a speaker may not know that name.
 - **If songs stop playing** (usually after YouTube changes something), a banner asks you to update the container. After three failures in a row Deepcut stops, rather than skipping through your whole queue.
 - **Finds** (Settings): songs from outside your library (artist catalogues, related artists, radio, new releases) that Deepcut played you and you went on to like or save, with **Save all to a playlist**.
 - In the Queue tab's search, a song result has three actions. Tap the song itself to start a session around it. **Play next** puts it at the top of the queue. **Add to queue** puts it after the other songs you've added, ahead of Deepcut's own picks. Songs you add stay when you Reshuffle or apply a new profile.
 
 ## Run it
+Claude de Loon is one Docker container. It runs on anything that runs Docker: a NAS, a home server, a Raspberry Pi 4 or 5, or a small cloud server. Images are built for `amd64` and `arm64`.
 
-### Unraid / Docker
-1. Push this folder to a GitHub repo. The included workflow (`.github/workflows/docker.yml`) runs the tests and publishes `ghcr.io/jamesrseal/deepcut:latest`. It also rebuilds weekly, because yt-dlp has to keep up with YouTube changes.
-   Because the repo is private, the image on ghcr.io is private too, so Unraid has to sign in once before it can pull it:
-   - On GitHub, open **Settings → Developer settings → Personal access tokens (classic)** and create a token with only the `read:packages` scope.
-   - In the Unraid terminal, run `docker login ghcr.io -u jamesrseal` and paste the token as the password. Unraid keeps the login, so updates pull normally after that.
-2. On Unraid, add a container from that image. The easiest way is to install the template from `unraid/claude-de-loon.xml`. Unraid reads user templates from its flash drive, so open the Unraid terminal (the `>_` icon, top right) and paste this block. It's the same XML as `unraid/claude-de-loon.xml`, and it prints nothing if it worked:
+### Docker
+```bash
+docker run -d --name claude-de-loon -p 8077:8077 \
+  -v /path/to/claude-de-loon:/config --restart unless-stopped \
+  ghcr.io/jamesrseal/claude-de-loon:latest
+docker logs claude-de-loon    # shows the setup code you need next
+```
+Or with Docker Compose, using the [`docker-compose.yml`](docker-compose.yml) in this repo: `docker compose up -d`, then `docker compose logs`.
+
+Then open `http://<your-server>:8077` and do the [first-time setup](#first-time-setup).
+
+### Unraid
+1. Open the Unraid terminal (the `>_` icon, top right) and install the template:
    ```bash
    mkdir -p /boot/config/plugins/dockerMan/templates-user
-   cat > /boot/config/plugins/dockerMan/templates-user/my-claude-de-loon.xml <<'EOF'
-   <?xml version="1.0"?>
-   <Container version="2">
-     <Name>claude-de-loon</Name>
-     <Repository>ghcr.io/jamesrseal/deepcut:latest</Repository>
-     <Network>bridge</Network>
-     <WebUI>http://[IP]:[PORT:8077]/</WebUI>
-     <Icon>http://192.168.1.207:8077/static/icon-192.png</Icon>
-     <Overview>YouTube Music player with a discovery algorithm you tune yourself.</Overview>
-     <Category>MediaServer:Music</Category>
-     <Config Name="WebUI" Target="8077" Default="8077" Mode="tcp" Type="Port" Display="always" Required="true">8077</Config>
-     <Config Name="Config" Target="/config" Default="/mnt/user/appdata/deepcut" Mode="rw" Type="Path" Display="always" Required="true">/mnt/user/appdata/deepcut</Config>
-     <Config Name="Password" Target="DEEPCUT_PASSWORD" Default="" Type="Variable" Display="always" Required="false" Mask="true"></Config>
-     <Config Name="Demo mode" Target="DEEPCUT_DEMO" Default="0" Type="Variable" Display="advanced" Required="false">0</Config>
-   </Container>
-   EOF
+   curl -fsSL https://raw.githubusercontent.com/jamesrseal/claude-de-loon/main/unraid/claude-de-loon.xml \
+     -o /boot/config/plugins/dockerMan/templates-user/my-claude-de-loon.xml
    ```
-   Then go to the **Docker** tab → **Add Container**, pick **claude-de-loon** under **User templates** in the **Template** dropdown, optionally set a **Password** (worth it if the app is reachable from outside your LAN), and click **Apply**.
+2. Go to **Docker** → **Add Container**, pick **claude-de-loon** under **User templates** in the **Template** dropdown, and click **Apply**.
+3. Click the loon icon → **Logs** to find the setup code, then click the icon → **WebUI** and do the [first-time setup](#first-time-setup).
 
-   **The loon icon:** the template's Icon URL points at the icon the app serves itself (the repo is private, so Unraid can't fetch it from GitHub). It assumes your server is at `192.168.1.207`, so change that address if yours is different. Unraid tries to fetch the icon before the container is running, then keeps whatever it saved. If the Docker tab shows a generic icon, wait until the container is running, delete Unraid's saved copy, and hard-refresh the Docker tab (Ctrl+F5). In the command, replace `claude-de-loon` with your container's name if you named it something else:
-   ```bash
-   rm -f /var/lib/docker/unraid/images/claude-de-loon-icon.png /usr/local/emhttp/state/plugins/dynamix.docker.manager/images/claude-de-loon-icon.png
-   ```
-
-   To set it up by hand instead, click **Add Container**, set Name to `claude-de-loon` and Repository to `ghcr.io/jamesrseal/deepcut:latest`, and use **Add another Path, Port, Variable…** to add:
-   - port `8077` → `8077`
-   - path `/config` → `/mnt/user/appdata/deepcut`
-   - variable `DEEPCUT_PASSWORD` (optional)
-   - under **Advanced View**, Icon URL `http://<your-server-ip>:8077/static/icon-192.png`
-3. Open `http://tower:8077` (use your server's name or IP if it isn't `tower`, or click the Deepcut icon on the Docker tab → **WebUI**). Go to **Settings → Connect your account** and paste your headers (steps below). The first full sync starts automatically.
-
-To try it before connecting your account, set `DEEPCUT_DEMO=1`. You get a made-up 60-artist library, and every track plays a short chime.
-
-**Behind Nginx Proxy Manager with a sub-path** (e.g. `/deepcut`): every URL in the app is relative, so a location like the one below works. Keep the trailing slashes.
+If the Docker tab shows a generic icon instead of the loon, delete Unraid's saved copy and hard-refresh the page (Ctrl+F5). Unraid only fetches an icon once:
+```bash
+rm -f /var/lib/docker/unraid/images/claude-de-loon-icon.png /usr/local/emhttp/state/plugins/dynamix.docker.manager/images/claude-de-loon-icon.png
 ```
-location /deepcut/ { proxy_pass http://192.168.1.207:8077/; proxy_buffering off; }
+
+### First-time setup
+The first time you open it, Claude de Loon asks you to create the **root** account: the server's owner, who can add everyone else. To prove the server is yours, it also asks for a **setup code**. The code is printed in the container's log when the server starts (a new one each restart, until setup is done), so only someone who can see the log can set the server up.
+
+Then go to **Settings → Connect your account** and [paste your YouTube Music headers](#connecting-youtube-music-browser-headers). The first full sync starts automatically.
+
+To try it before connecting a real account, set `DEEPCUT_DEMO=1`. You get a made-up 60-artist library, and every track plays a short chime. Demo mode skips the setup code.
+
+### Friends and family
+One server can serve several people. Accounts work like [audiobookshelf](https://audiobookshelf.org/docs/documentation/server-management/user-management)'s:
+
+| Account type | What it can do |
+|---|---|
+| **Root** | The owner, made at first-time setup. Everything an admin can do, and no one else can edit or delete it. |
+| **Admin** | Add, edit, disable and delete accounts, and reset passwords. Only root can delete an admin. |
+| **User** | An ordinary account. |
+| **Guest** | Like a user, but can't change their own password. Handy for a shared account, say for the kitchen speaker. |
+
+To add someone, go to **Settings → Accounts → Add an account**. A password is suggested for you, and their sign-in details are copied, ready to send. They sign in, then connect **their own** YouTube Music account in Settings. Everything is per person: their library, plays, thumbs, tunings, settings, new releases and the queue they're playing. Nobody sees anyone else's.
+
+What people share: the server itself, its internet connection, and facts about songs that aren't personal, such as YouTube's AI label and loudness. Those are looked up once for everyone.
+
+**Disabling** an account signs it out everywhere and keeps its data. **Deleting** an account removes its data from the server for good. It doesn't touch the person's YouTube Music account. Changing or resetting a password signs that account out on every other device.
+
+Signing in: after 8 wrong passwords for a username (or from an address), sign-in is refused for 15 minutes. Passwords are stored as scrypt hashes. "Remember me" lasts 30 days. Otherwise you're signed out when the browser closes.
+
+### Reaching it from outside your home
+On your home network you're done. For phones on mobile data, or friends and family elsewhere, pick one of these:
+
+- **Tailscale (easiest and safest).** Install [Tailscale](https://tailscale.com) on the server (on Unraid, the Tailscale plugin) and on each person's phone or computer, and [share the server](https://tailscale.com/kb/1084/sharing) with them. Nothing is exposed to the internet, and the app opens at the server's Tailscale address.
+- **A reverse proxy with HTTPS.** For example Nginx Proxy Manager, SWAG, Caddy or Traefik, with a domain name and a Let's Encrypt certificate. Don't expose port 8077 directly: without HTTPS, passwords and sign-in cookies cross the internet unencrypted. Sign-in cookies are marked secure when the proxy sends `X-Forwarded-Proto: https`, which these proxies do by default. Turn off proxy buffering so audio starts right away and seeking stays snappy.
+
+  Nginx example, also under a sub-path (every URL in the app is relative; keep the trailing slashes):
+  ```nginx
+  location /loon/ {
+      proxy_pass http://192.168.1.10:8077/;
+      proxy_set_header X-Forwarded-Proto $scheme;
+      proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+      proxy_buffering off;
+  }
+  ```
+
+Keep in mind:
+- **Your upload bandwidth.** All audio streams through your server, at about 130–160 kbps per listener. That's fine on most home connections for a handful of people listening at once.
+- **YouTube sees one address.** Everyone's audio comes from your server's IP address. A few people are fine. Many listening at once makes YouTube's "confirm you're not a bot" checks more likely, and those stop playback for everyone until they clear.
+
+### Updating
+- **Docker:** `docker pull ghcr.io/jamesrseal/claude-de-loon:latest`, then recreate the container (`docker compose pull && docker compose up -d`).
+- **Unraid:** **Docker** tab → the container's icon → **Update** (or **Check for Updates**).
+
+The image is rebuilt every week, so yt-dlp keeps up with YouTube changes. When songs stop playing, updating usually fixes it. `latest` follows the main branch. To stay on a release, use its version tag instead, such as `:1.2` for the newest 1.2.x.
+
+### Backing up
+Everything lives in the config folder:
 ```
-`proxy_buffering off` lets audio start right away and makes seeking responsive.
+/config
+  server.db        accounts, sign-in sessions, shared song facts
+  deepcut.db       the root account's library, plays, tunings and settings
+  browser.json     the root account's YouTube Music headers (treat it like a password)
+  users/<id>/      everyone else's deepcut.db and browser.json
+  .secret          signs audio links for casting
+```
+Back up the whole folder. Don't share it: the `browser.json` files let anyone use those YouTube accounts.
+
+### Upgrading from a single-person install
+Versions before accounts had one optional shared password (`DEEPCUT_PASSWORD`). After upgrading, the first account you create becomes root **and keeps all your existing data**. If `DEEPCUT_PASSWORD` is set, it also works as the setup code. Once root exists you can remove that variable. The old image name, `ghcr.io/jamesrseal/deepcut`, still gets the same updates, so existing containers keep working. New installs should use `claude-de-loon`.
 
 ### Without Docker
 ```bash
@@ -130,9 +176,9 @@ This is ytmusicapi's [browser authentication](https://ytmusicapi.readthedocs.io/
 1. On a computer, open music.youtube.com while signed in. Firefox is the easiest browser for this.
 2. Open DevTools → **Network**, filter for `browse`, then click **Library**.
 3. Right-click a POST `browse?…` request → **Copy → Copy request headers**.
-4. Paste the headers into Deepcut's Settings. They're saved to `/config/browser.json` and stay valid until you sign out of that browser session.
+4. Paste the headers into Settings. They're saved in your account's data folder (`browser.json`) and stay valid until you sign out of that browser session. Each person does this with their own account.
 
-**Optional:** if YouTube starts asking yt-dlp to sign in, or you want Premium audio quality, export a `cookies.txt` (Netscape format) from the same browser and put it at `/config/cookies.txt`.
+**Optional:** if YouTube starts asking yt-dlp to sign in, or you want Premium audio quality, export a `cookies.txt` (Netscape format) from the same browser and put it next to your `browser.json` (for the root account, that's `/config/cookies.txt`).
 
 ### Your uploads
 Songs you uploaded to YouTube Music are synced as library songs and labelled **Your upload** in the queue. They're private to your account, so Deepcut plays them using the cookies from the headers you pasted, and uses those cookies for uploads only. Everything else streams without your account. If you've added a `cookies.txt`, that's used instead.
@@ -177,7 +223,10 @@ How dates work: YouTube Music only gives a release's year, so for anything from 
 ## Layout
 ```
 app/
-  main.py      FastAPI routes, optional password, audio proxy
+  main.py      FastAPI routes, sign-in, audio proxy
+  accounts.py  accounts, roles, passwords, sign-in sessions
+  spaces.py    each account's own database, YouTube Music client and syncer
+  share.py     share codes for tunings
   engine.py    pools, scoring, sampling, explanations, presets
   ailabels.py  YouTube's AI label: lazy per-song check before queueing
   ytm.py       ytmusicapi sync: library, likes, history, artist catalogues, related artists, radio
@@ -185,10 +234,20 @@ app/
   db.py        SQLite schema
   demo.py      fake account for DEEPCUT_DEMO=1 and tests
   static/      the player (plain HTML/CSS/JS, no build step)
-tests/         engine + API tests (run: pytest)
+tests/         engine, API and account tests (run: pytest)
 ```
 
 ## Caveats
 - ytmusicapi and yt-dlp are both unofficial. Playing audio this way is meant for personal use and isn't sanctioned by YouTube. Expect occasional breakage after YouTube changes, which the weekly image rebuild usually fixes.
+- It's built for hosting yourself and the people you know. Each person connects their own YouTube Music account; nothing here lets one account's library be used by someone else, and it shouldn't be run as a public service.
 - The googlevideo audio URLs only work from the IP that requested them, so all audio is proxied through your server.
 - The first track after opening the app takes ~8 seconds to start: yt-dlp needs a few seconds to resolve it, and YouTube's audio URLs only become valid a few seconds after they're issued. The player resolves the next track while the current one plays, so skips and track changes are near-instant after that.
+
+## Community
+- **Questions, ideas and show-and-tell** (including [shared tunings](#sharing-a-tuning)): [Discussions](https://github.com/jamesrseal/claude-de-loon/discussions).
+- **Bugs:** [open an issue](https://github.com/jamesrseal/claude-de-loon/issues/new/choose). Include the version from the bottom of Settings.
+- **Security problems:** please report them privately. See [SECURITY.md](SECURITY.md).
+- **Contributing code:** see [CONTRIBUTING.md](CONTRIBUTING.md). Everything runs offline in demo mode, so you don't need a YouTube Music account to work on it.
+
+## License
+[GPL-3.0](LICENSE). You're free to use, study, change and share Claude de Loon. If you share a changed version, share its source under the same license.

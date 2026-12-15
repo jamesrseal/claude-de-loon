@@ -55,9 +55,10 @@ async def fetch_label(http, vid: str) -> bool | None:
 
 
 class AILabels:
-    def __init__(self, db, fetch):
+    def __init__(self, db, fetch, shared=None):
         self.db = db
         self.fetch = fetch  # async (vid) -> bool | None
+        self.shared = shared  # optional: answers other accounts on this server already got
 
     def needs_check(self, vids: list[str], now: float | None = None) -> list[str]:
         if not vids:
@@ -75,6 +76,15 @@ class AILabels:
         todo = self.needs_check(list(dict.fromkeys(vids)))
         if not todo:
             return set()
+        flagged = set()
+        if self.shared is not None:  # someone else on this server may have asked already
+            since = time.time() - RECHECK
+            for v, f in self.shared.facts(todo).items():
+                if f["ai"] is not None and (f["ai_checked"] or 0) > since:
+                    self.db.x("UPDATE tracks SET ai=?, ai_checked=? WHERE video_id=?", (f["ai"], f["ai_checked"], v))
+                    if f["ai"]:
+                        flagged.add(v)
+                    todo.remove(v)
         sem = asyncio.Semaphore(CONCURRENCY)
 
         async def one(v):
@@ -82,11 +92,12 @@ class AILabels:
                 return v, await self.fetch(v)
 
         now = time.time()
-        flagged = set()
         for v, ai in await asyncio.gather(*(one(v) for v in todo)):
             if ai is None:
                 continue  # unknown: let it play, ask again next time
             self.db.x("UPDATE tracks SET ai=?, ai_checked=? WHERE video_id=?", (1 if ai else 0, now, v))
+            if self.shared is not None:
+                self.shared.put_fact(v, ai=1 if ai else 0, ai_checked=now)
             if ai:
                 flagged.add(v)
         if flagged:

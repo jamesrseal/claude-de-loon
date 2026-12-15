@@ -44,9 +44,12 @@
     started: 0, dirty: false, loadingQueue: false,
     settings: { normalize_volume: true, crossfade: 0 }, streamKey: "", sleep: null, errStreak: 0, resumeAt: 0,
   };
+  // Saved on this device, per account (several people may share a browser). The first account
+  // keeps the plain "dc:" prefix it had before there were accounts.
+  let ns = "dc:";
   const store = {
-    get(k, d) { try { const v = localStorage.getItem("dc:" + k); return v ? JSON.parse(v) : d; } catch { return d; } },
-    set(k, v) { try { localStorage.setItem("dc:" + k, JSON.stringify(v)); } catch {} },
+    get(k, d) { try { const v = localStorage.getItem(ns + k); return v ? JSON.parse(v) : d; } catch { return d; } },
+    set(k, v) { try { localStorage.setItem(ns + k, JSON.stringify(v)); } catch {} },
   };
   const device = store.get("device", null) || (() => { const d = Math.random().toString(36).slice(2); store.set("device", d); return d; })();
   let pushT;
@@ -888,12 +891,134 @@
     go("now");
   };
 
+  // ---------------------------------------------------------------- accounts
+  const ROLE = { root: "Root", admin: "Admin", user: "User", guest: "Guest" };
+  const ROLE_HINT = {
+    admin: "Can add, edit and remove accounts",
+    user: "Their own library, plays and settings",
+    guest: "Like a user, but can't change their own password",
+  };
+  function renderAccount(st) {
+    S.me = st.me;
+    $("#accountStatus").innerHTML = `Signed in as <b>${esc(st.me.username)}</b> · ${ROLE[st.me.role]}`;
+    $("#btnPassword").hidden = !st.me.can_change_password;
+    $("#version").textContent = `Claude de Loon ${st.version}`;
+    const admin = st.me.role === "root" || st.me.role === "admin";
+    $("#usersCard").hidden = !admin;
+    if (admin) loadUsers();
+  }
+  const ago2 = (ts) => {
+    if (!ts) return "never signed in";
+    const m = Math.floor((Date.now() / 1000 - ts) / 60);
+    return m < 5 ? "active now" : m < 60 ? `seen ${m} min ago` : m < 1440 ? `seen ${Math.floor(m / 60)} h ago` : `seen ${Math.floor(m / 1440)} days ago`;
+  };
+  async function loadUsers() {
+    let r; try { r = await api("users"); } catch { return; }
+    S.users = r.users;
+    $("#users").innerHTML = r.users.map((u, i) => `<li><button class="user-row" data-user="${i}">
+      <span class="u-name">${esc(u.username)}${u.id === S.me.id ? " (you)" : ""}</span>
+      <span class="u-role ${u.role}">${ROLE[u.role]}</span>
+      <span class="u-meta">${u.disabled ? "<b>Disabled</b> · " : ""}${u.connected ? "YouTube Music connected" : "not connected yet"} · ${ago2(u.last_seen)}</span>
+    </button></li>`).join("");
+  }
+  const roleOptions = (cur) => ["admin", "user", "guest"].map((k) => `<option value="${k}" ${k === cur ? "selected" : ""}>${ROLE[k]}: ${ROLE_HINT[k]}</option>`).join("");
+  function randomPassword() {
+    const a = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789", b = new Uint32Array(14);
+    crypto.getRandomValues(b);
+    return Array.from(b, (x) => a[x % a.length]).join("");
+  }
+  $("#btnAddUser").onclick = () => {
+    openSheet(`<h4>Add an account</h4>
+      <p class="desc sheet-note">Give them the username and password. They sign in, connect their own YouTube Music account in Settings, and can change the password.</p>
+      <div class="sheet-form">
+        <label class="lab-sm" for="nuName">Username</label><input id="nuName" type="text" maxlength="32" autocomplete="off" autocapitalize="none">
+        <label class="lab-sm" for="nuPw">Password (8+ characters)</label>
+        <div class="pw-row"><input id="nuPw" type="text" autocomplete="off" value="${randomPassword()}"><button class="ghost sm" data-act="gen" type="button">New</button></div>
+        <label class="lab-sm" for="nuRole">Account type</label><select id="nuRole">${roleOptions("user")}</select>
+        <div class="btns"><button class="primary" data-act="add">Add account</button></div>
+      </div>`);
+    $("#nuName").focus();
+    $("#sheetBody").onclick = async (e) => {
+      const b = e.target.closest("[data-act]"); if (!b) return;
+      if (b.dataset.act === "gen") { $("#nuPw").value = randomPassword(); return; }
+      const name = $("#nuName").value.trim(), pw = $("#nuPw").value;
+      try { await api("users", { username: name, password: pw, role: $("#nuRole").value }); }
+      catch (err) { return toast(err.message); }
+      const copied = await copyText(`Claude de Loon: ${location.origin}${location.pathname}\nUsername: ${name}\nPassword: ${pw}`);
+      sheet.close(); loadUsers();
+      toast(copied ? `Added ${name}. Their sign-in details are copied, ready to send.` : `Added ${name}`);
+    };
+  };
+  $("#users").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-user]"); if (!b) return;
+    const u = S.users[+b.dataset.user], self = u.id === S.me.id, isRoot = u.role === "root";
+    const canEdit = !isRoot || S.me.role === "root";
+    const canDelete = !self && !isRoot && (u.role !== "admin" || S.me.role === "root");
+    if (!canEdit) return toast("Only the root account can change the root account.");
+    openSheet(`<h4>${esc(u.username)} · ${ROLE[u.role]}</h4>
+      <div class="sheet-form">
+        <label class="lab-sm" for="euName">Username</label><input id="euName" type="text" maxlength="32" value="${esc(u.username)}" autocapitalize="none">
+        ${isRoot || self ? "" : `<label class="lab-sm" for="euRole">Account type</label><select id="euRole">${roleOptions(u.role)}</select>`}
+        <label class="lab-sm" for="euPw">${self ? "New password" : "Reset password"} (leave empty to keep it)</label>
+        <div class="pw-row"><input id="euPw" type="text" autocomplete="off" placeholder="New password"><button class="ghost sm" data-act="gen" type="button">New</button></div>
+        ${isRoot || self ? "" : `<label class="toggle"><input type="checkbox" id="euOff" ${u.disabled ? "checked" : ""}><span>Disabled: keep the account, but it can't sign in</span></label>`}
+        <div class="btns"><button class="primary" data-act="save">Save</button>${canDelete ? `<button class="ghost danger" data-act="del">Delete account…</button>` : ""}</div>
+      </div>`);
+    $("#sheetBody").onclick = async (e) => {
+      const b2 = e.target.closest("[data-act]"); if (!b2) return;
+      const act = b2.dataset.act;
+      if (act === "gen") { $("#euPw").value = randomPassword(); return; }
+      if (act === "del") {
+        if (!confirm(`Delete ${u.username} and their data on this server?\n\nTheir plays, thumbs, tunings and settings here are deleted for good. Their YouTube Music account isn't touched.`)) return;
+        try { await api("users/" + u.id, null, "DELETE"); } catch (err) { return toast(err.message); }
+        sheet.close(); loadUsers(); toast(`Deleted ${u.username}`); return;
+      }
+      const body = {};
+      const name = $("#euName").value.trim(); if (name !== u.username) body.username = name;
+      if ($("#euRole") && $("#euRole").value !== u.role) body.role = $("#euRole").value;
+      if ($("#euOff") && $("#euOff").checked !== u.disabled) body.disabled = $("#euOff").checked;
+      if ($("#euPw").value) body.password = $("#euPw").value;
+      if (!Object.keys(body).length) { sheet.close(); return; }
+      try { await api("users/" + u.id, body, "PUT"); } catch (err) { return toast(err.message); }
+      if (body.password && !self) await copyText(`Username: ${name}\nNew password: ${body.password}`);
+      sheet.close(); loadUsers();
+      toast(body.password && !self ? `Saved. The new password is copied, ready to send.` : "Saved");
+      if (self) refreshSettings();
+    };
+  });
+  $("#btnPassword").onclick = () => {
+    openSheet(`<h4>Change your password</h4>
+      <div class="sheet-form">
+        <label class="lab-sm" for="pwCur">Current password</label><input id="pwCur" type="password" autocomplete="current-password">
+        <label class="lab-sm" for="pwNew">New password (8+ characters)</label><input id="pwNew" type="password" autocomplete="new-password">
+        <label class="lab-sm" for="pwNew2">New password again</label><input id="pwNew2" type="password" autocomplete="new-password">
+        <p class="desc">You'll stay signed in here, and be signed out everywhere else.</p>
+        <div class="btns"><button class="primary" data-act="save">Change password</button></div>
+      </div>`);
+    $("#pwCur").focus();
+    $("#sheetBody").onclick = async (e) => {
+      if (!e.target.closest('[data-act="save"]')) return;
+      if ($("#pwNew").value !== $("#pwNew2").value) return toast("The new passwords don't match");
+      try {
+        const r = await api("me/password", { current: $("#pwCur").value, new: $("#pwNew").value });
+        S.streamKey = r.stream_key; sheet.close(); toast("Password changed");
+      } catch (err) { toast(err.message); }
+    };
+  };
+  $("#btnSignOut").onclick = async () => {
+    if (S.current) persist();
+    audio.pause(); standby.pause();
+    await fetch("logout", { method: "POST" }).catch(() => {});
+    location.href = "./";
+  };
+
   // ---------------------------------------------------------------- settings
   let pollT;
   async function refreshSettings() {
     const st = await api("status");
     S.settings = st.settings; S.streamKey = st.stream_key || "";
     const c = st.counts;
+    renderAccount(st);
     $("#connStatus").innerHTML = st.demo ? "Demo mode — a made-up account so you can try things out."
       : st.connected ? "Connected." : "Not connected yet.";
     $("#setupBox").open = !st.connected;
@@ -1039,6 +1164,8 @@
   // ---------------------------------------------------------------- boot
   (async function boot() {
     try {
+      const me = await api("me");
+      S.me = me; ns = me.id === 1 ? "dc:" : `dc:u${me.id}:`;
       await loadProfiles();
       const saved = store.get("profile", null);
       const base = saved && S.profiles.find((p) => p.name === saved.name);

@@ -10,14 +10,23 @@ from fastapi.testclient import TestClient  # noqa: E402
 from app import main  # noqa: E402
 
 c = TestClient(main.app)
+# first run: create the root account (demo mode needs no setup code); `c` stays signed in as it
+OWNER = {"username": "owner", "password": "correct horse", "password2": "correct horse", "remember": "1"}
+c.post("/setup" if main.accounts.count() == 0 else "/login", data=OWNER)
+assert c.get("/api/me").json()["role"] == "root"
+
+
+def ME():
+    """The root account's space: what `c` reads and writes."""
+    return main.spaces.get(1)
 
 
 def _idle(timeout=90):
     """Wait for any sync to finish (generous, so a busy machine doesn't fail the tests)."""
     end = time.time() + timeout
-    while main.syncer.status["running"] and time.time() < end:
+    while ME().syncer.status["running"] and time.time() < end:
         time.sleep(0.05)
-    assert not main.syncer.status["running"], "sync still running"
+    assert not ME().syncer.status["running"], "sync still running"
 
 
 def _sync():
@@ -80,7 +89,7 @@ def test_setup_rejects_headers_youtube_refuses(monkeypatch):
     monkeypatch.setattr(ytmusicapi.YTMusic, "get_account_info", refuse)
     r = c.post("/api/setup", json={"headers": HEADERS})
     assert r.status_code == 400 and "didn't accept" in r.json()["detail"]
-    assert not main.config.AUTH_FILE.exists() and not main.config.AUTH_FILE.with_suffix(".new").exists()
+    assert not ME().auth_file.exists() and not ME().auth_file.with_suffix(".new").exists()
 
 
 def test_setup_saves_working_headers(monkeypatch):
@@ -89,8 +98,8 @@ def test_setup_saves_working_headers(monkeypatch):
     monkeypatch.setattr(ytmusicapi.YTMusic, "get_account_info", lambda self: {"accountName": "Tester"})
     r = c.post("/api/setup", json={"headers": HEADERS})
     assert r.json() == {"ok": True, "account": "Tester"}
-    assert main.config.AUTH_FILE.exists()
-    main.config.AUTH_FILE.unlink()
+    assert ME().auth_file.exists()
+    ME().auth_file.unlink()
 
 
 def test_expired_headers_get_a_readable_sync_error():
@@ -113,7 +122,7 @@ def test_stream_waits_for_available_at(monkeypatch):
 
     live_at = time.time() + 1.5
     monkeypatch.setattr(main.config, "DEMO", False)
-    monkeypatch.setattr(main.resolver, "resolve", lambda vid, private=False: Resolved("https://gv.test/a", {}, "audio/mp4", time.time() + 99, live_at))
+    monkeypatch.setattr(ME().resolver, "resolve", lambda vid, private=False: Resolved("https://gv.test/a", {}, "audio/mp4", time.time() + 99, live_at))
 
     class Body(httpx.AsyncByteStream):
         async def __aiter__(self):
@@ -137,9 +146,9 @@ def test_uploads_resolve_with_account_cookies_only(monkeypatch):
         raise RuntimeError("stop here")
 
     monkeypatch.setattr(main.config, "DEMO", False)
-    monkeypatch.setattr(main.resolver, "resolve", resolve)
-    main.db.upsert_track({"video_id": "uplTEST0001", "title": "Mine"}, in_library=True, upload=True)
-    main.db.upsert_track({"video_id": "pubTEST0001", "title": "Theirs"})
+    monkeypatch.setattr(ME().resolver, "resolve", resolve)
+    ME().db.upsert_track({"video_id": "uplTEST0001", "title": "Mine"}, in_library=True, upload=True)
+    ME().db.upsert_track({"video_id": "pubTEST0001", "title": "Theirs"})
     assert c.get("/api/stream/uplTEST0001").status_code == 502
     assert c.get("/api/stream/pubTEST0001").status_code == 502
     assert seen == {"uplTEST0001": True, "pubTEST0001": False}
@@ -147,7 +156,7 @@ def test_uploads_resolve_with_account_cookies_only(monkeypatch):
 
 def test_queue_hides_ai_labelled_songs():
     _sync()
-    yt = main.client()
+    yt = ME().client()
     lib_only = {"name": "x", "mix": {"library": 100, "known_artists": 0, "new_artists": 0}, "artist_spacing": 0, "cooldown_hours": 0}
     everything = {"name": "x", "mix": {"library": 0, "known_artists": 0, "new_artists": 100}, "artist_spacing": 0, "cooldown_hours": 0}
     assert c.get("/api/status").json()["settings"]["hide_ai"] is True  # on by default
@@ -159,7 +168,7 @@ def test_queue_hides_ai_labelled_songs():
 
     # setting off: the labelled songs are candidates again (blocked artists and 👎 aside)
     allp = {"name": "x", "mix": {"library": 1, "known_artists": 1, "new_artists": 1}}
-    eligible = main.db.q(
+    eligible = ME().db.q(
         """SELECT COUNT(*) n FROM tracks t LEFT JOIN artists a ON a.id=t.artist_id
            WHERE t.ai=1 AND t.rating>=0 AND COALESCE(a.blocked,0)=0"""
     )[0]["n"]
@@ -219,29 +228,29 @@ def test_snooze_session_finds_and_bulk_playlist():
     assert c.post(f"/api/playlists/{pid}/add", json={"video_ids": ["demo000011", "demo000012"]}).status_code == 409
 
 
-def test_stream_key_unlocks_audio_only(monkeypatch):
-    monkeypatch.setattr(main.config, "PASSWORD", "pw")
-    key = c.get("/api/status").status_code  # locked without the cookie
-    assert key == 401
-    k = main._stream_key()
-    assert c.get(f"/api/stream/demo000001?k={k}").status_code == 200
-    assert c.get("/api/stream/demo000001?k=wrong").status_code == 401
-    assert c.get(f"/api/status?k={k}").status_code == 401  # the key opens audio, nothing else
+def test_stream_key_unlocks_audio_only():
+    anon = TestClient(main.app)  # no sign-in cookie, like a Chromecast fetching audio
+    assert anon.get("/api/status").status_code == 401
+    k = c.get("/api/status").json()["stream_key"]
+    assert anon.get(f"/api/stream/demo000001?k={k}").status_code == 200
+    assert anon.get("/api/stream/demo000001?k=wrong").status_code == 401
+    assert anon.get(f"/api/stream/demo000001?k=1.{'0' * 32}").status_code == 401
+    assert anon.get(f"/api/status?k={k}").status_code == 401  # the key opens audio, nothing else
 
 
 def test_auto_sync_starts_what_is_due_and_backs_off():
     _sync()  # a full sync just finished
     now = time.time()
-    main.db.put("last_auto_attempt", 0)
-    assert main._auto_sync_tick(now) is None  # nothing due yet
-    assert main._auto_sync_tick(now + 2 * 86400) == "library"  # a day later: library sync
+    ME().db.put("last_auto_attempt", 0)
+    assert main._auto_sync_tick(ME(), now) is None  # nothing due yet
+    assert main._auto_sync_tick(ME(), now + 2 * 86400) == "library"  # a day later: library sync
     time.sleep(0.05)
     _idle()
-    assert main._auto_sync_tick(now + 2 * 86400 + 60) is None  # just tried: wait 6 hours
-    main.db.put("last_auto_attempt", 0)
+    assert main._auto_sync_tick(ME(), now + 2 * 86400 + 60) is None  # just tried: wait 6 hours
+    ME().db.put("last_auto_attempt", 0)
     c.put("/api/settings", json={"auto_sync": False})
     try:
-        assert main._auto_sync_tick(now + 30 * 86400) is None  # switched off
+        assert main._auto_sync_tick(ME(), now + 30 * 86400) is None  # switched off
     finally:
         c.put("/api/settings", json={"auto_sync": True})
 
@@ -249,8 +258,8 @@ def test_auto_sync_starts_what_is_due_and_backs_off():
 def test_releases():
     _sync()
     # earlier tests block an artist and thumb down a song picked at random; undo that here
-    main.db.x("UPDATE artists SET blocked=0")
-    main.db.x("UPDATE tracks SET rating=0 WHERE release_id IS NOT NULL")
+    ME().db.x("UPDATE artists SET blocked=0")
+    ME().db.x("UPDATE tracks SET rating=0 WHERE release_id IS NOT NULL")
     r = c.get("/api/releases").json()
     ids = [x["id"] for x in r["releases"]]
     assert ids == ["MPREdemo1", "MPREdemo5", "MPREdemo2", "MPREdemo3"]  # newest first; the 2018 album isn't new
@@ -260,9 +269,9 @@ def test_releases():
 
     assert c.post("/api/releases/MPREdemo1/hide", json={"hidden": True}).json()["ok"]
     assert "MPREdemo1" not in [x["id"] for x in c.get("/api/releases").json()["releases"]]
-    assert main.db.track("rel0100000")["released"] is None  # no longer counts as new in queues
+    assert ME().db.track("rel0100000")["released"] is None  # no longer counts as new in queues
     c.post("/api/releases/MPREdemo1/hide", json={"hidden": False})
-    assert main.db.track("rel0100000")["released"] is not None
+    assert ME().db.track("rel0100000")["released"] is not None
     assert c.post("/api/releases/nope/hide", json={}).status_code == 404
 
     # a song from a new release that you play and then like is one of your finds
@@ -274,18 +283,18 @@ def test_releases():
 
 def test_unlike():
     _sync()
-    vid = main.db.q("SELECT video_id FROM tracks WHERE liked=1 AND rating=0 LIMIT 1")[0]["video_id"]  # liked in YTM
+    vid = ME().db.q("SELECT video_id FROM tracks WHERE liked=1 AND rating=0 LIMIT 1")[0]["video_id"]  # liked in YTM
     calls = []
-    yt = main.client()
+    yt = ME().client()
     orig = yt.rate_song
     yt.rate_song = lambda videoId, rating="INDIFFERENT": calls.append((videoId, rating)) or {}
     try:
         assert c.post("/api/rate", json={"video_id": vid, "rating": 0}).json()["rating"] == 0
-        t = main.db.track(vid)
+        t = ME().db.track(vid)
         assert t["liked"] == 0 and t["rating"] == 0  # un-liked, but not thumbed down
         assert calls[-1] == (vid, "INDIFFERENT")
         c.post("/api/rate", json={"video_id": vid, "rating": 1})
-        assert main.db.track(vid)["liked"] == 1 and calls[-1] == (vid, "LIKE")
+        assert ME().db.track(vid)["liked"] == 1 and calls[-1] == (vid, "LIKE")
     finally:
         yt.rate_song = orig
 

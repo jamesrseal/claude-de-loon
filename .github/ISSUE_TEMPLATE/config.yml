@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions, help and shared tunings
+    url: https://github.com/jamesrseal/claude-de-loon/discussions
+    about: Ask for help setting it up, or share a tuning code with everyone.
+  - name: Report a security problem privately
+    url: https://github.com/jamesrseal/claude-de-loon/security/advisories/new
+    about: Please don't report security problems in public issues.
