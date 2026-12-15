@@ -361,7 +361,7 @@
     const sy = st.sync;
     $("#syncStatus").textContent = sy.running ? `Syncing: ${sy.stage}…`
       : sy.error ? `Last sync failed: ${sy.error}`
-      : sy.last ? `Last synced ${new Date(sy.last * 1000).toLocaleString()} · ${(c.lib || 0).toLocaleString()} library songs, ${(c.total || 0).toLocaleString()} known songs, ${c.artists || 0} artists`
+      : sy.last ? `Last synced ${new Date(sy.last * 1000).toLocaleString()} · ${(c.lib || 0).toLocaleString()} library songs${c.uploads ? ` (${c.uploads.toLocaleString()} uploaded)` : ""}, ${(c.total || 0).toLocaleString()} known songs, ${c.artists || 0} artists`
       : "Never synced.";
     $("#btnSync").disabled = $("#btnSyncLib").disabled = sy.running;
     const ss = $("#syncSettings"); ss.innerHTML = "";

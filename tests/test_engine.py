@@ -27,7 +27,7 @@ def world(tmp_path, monkeypatch):
 def test_sync_populates_pools(world):
     db, yt, eng = world
     sizes = eng.pool_sizes(DEFAULT_PROFILE)
-    assert sizes["library"] == len({s["videoId"] for s in yt.library})
+    assert sizes["library"] == len({s["videoId"] for s in yt.library + yt.uploads})
     assert sizes["known_artists"] > sizes["library"]  # whole catalogues of your artists
     assert sizes["new_artists"] > 0
     # catalogue ranks were attached, including to library rows
@@ -143,3 +143,74 @@ def test_spacing_holds_in_seeded_session(world):
     for i in range(len(ids)):
         window = ids[max(0, i - min(4, distinct - 1)) : i]
         assert ids[i] not in window, ids
+
+
+def test_uploads_join_the_library(world):
+    db, yt, eng = world
+    ups = db.q("SELECT * FROM tracks WHERE upload=1")
+    assert len(ups) == 9 and all(r["in_library"] for r in ups)
+    assert db.q("SELECT liked FROM tracks WHERE video_id='upl00000000'")[0]["liked"] == 1
+    # private upload-artist ids never leak in, not even via history (uploads[5] is in it)
+    assert not db.q("SELECT 1 FROM tracks WHERE artist_id LIKE 'FEmusic%'")
+    # an artist YT Music knows is linked by name; one it doesn't gets a stable placeholder
+    assert {r["artist_id"] for r in ups if r["title"].startswith("Live")} == {yt.artists[0]["id"]}
+    assert {r["artist_id"] for r in ups if r["title"].startswith("Demo")} == {"name:the basement tapes"}
+    a = db.q("SELECT * FROM artists WHERE id='name:the basement tapes'")[0]
+    assert a["in_library"] == 1 and a["name"] == "The Basement Tapes"
+    assert a["fetched"] is None  # never looked up on YT Music
+    assert not db.q("SELECT 1 FROM edges e JOIN tracks t ON t.video_id=e.src WHERE t.upload=1")  # no radio
+
+    q = eng.build_queue(normalize_profile({"mix": {"library": 100, "known_artists": 0, "new_artists": 0}}), 80)
+    ups_q = [t for t in q if t["upload"]]
+    assert ups_q and all(t["why"].startswith("Your upload") for t in ups_q)
+
+
+def test_placeholder_artist_relinks_and_keeps_block(world):
+    db, yt, eng = world
+    db.x("UPDATE artists SET blocked=1 WHERE id='name:the basement tapes'")
+    db.x("INSERT INTO artists(id,name) VALUES('UCbasement','The Basement Tapes')")
+    Syncer(db, lambda: yt).link_artists()
+    assert {r["artist_id"] for r in db.q("SELECT artist_id FROM tracks WHERE title LIKE 'Demo%'")} == {"UCbasement"}
+    assert db.q("SELECT blocked FROM artists WHERE id='UCbasement'")[0]["blocked"] == 1
+    assert not db.q("SELECT 1 FROM artists WHERE id='name:the basement tapes'")
+
+
+def test_old_databases_get_the_upload_column(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "old.db"
+    con = sqlite3.connect(path)
+    con.execute("CREATE TABLE tracks(video_id TEXT PRIMARY KEY, title TEXT NOT NULL, artists TEXT NOT NULL DEFAULT '[]', "
+                "artist_id TEXT, artist TEXT, album TEXT, duration INTEGER, thumb TEXT, in_library INTEGER NOT NULL DEFAULT 0, "
+                "liked INTEGER NOT NULL DEFAULT 0, rating INTEGER NOT NULL DEFAULT 0, artist_rank INTEGER, source TEXT, "
+                "first_seen REAL, updated REAL)")
+    con.execute("INSERT INTO tracks(video_id,title) VALUES('v','T')")
+    con.commit(), con.close()
+    db = DB(path)
+    assert db.q("SELECT upload FROM tracks WHERE video_id='v'")[0]["upload"] == 0
+    db.upsert_track({"video_id": "v", "title": "T"}, upload=True)
+    assert db.q("SELECT upload FROM tracks WHERE video_id='v'")[0]["upload"] == 1
+
+
+def test_upload_cookies_come_from_pasted_headers(tmp_path):
+    import json
+    import os
+
+    from app.stream import Resolver
+
+    auth = tmp_path / "browser.json"
+    auth.write_text(json.dumps({"Cookie": "SAPISID=ab/cd; __Secure-3PAPISID=x=y; HSID=h", "x-goog-authuser": "0"}))
+    res = Resolver(tmp_path / "cookies.txt", auth)
+    out = res._upload_cookies()
+    lines = out.read_text().splitlines()
+    assert lines[0] == "# Netscape HTTP Cookie File"
+    rows = [l.split("\t") for l in lines if not l.startswith("#")]
+    assert {(r[0], r[5], r[6]) for r in rows} == {
+        (".youtube.com", "SAPISID", "ab/cd"), (".youtube.com", "__Secure-3PAPISID", "x=y"), (".youtube.com", "HSID", "h")
+    }
+    # new headers pasted -> regenerated
+    auth.write_text(json.dumps({"cookie": "SAPISID=new"}))
+    os.utime(auth, (out.stat().st_mtime + 5,) * 2)
+    assert "SAPISID\tnew" in res._upload_cookies().read_text()
+    # nothing usable -> no cookie file
+    assert Resolver(None, tmp_path / "missing.json")._upload_cookies() is None

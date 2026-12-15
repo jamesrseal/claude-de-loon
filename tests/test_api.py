@@ -106,7 +106,7 @@ def test_stream_waits_for_available_at(monkeypatch):
 
     live_at = time.time() + 1.5
     monkeypatch.setattr(main.config, "DEMO", False)
-    monkeypatch.setattr(main.resolver, "resolve", lambda vid: Resolved("https://gv.test/a", {}, "audio/mp4", time.time() + 99, live_at))
+    monkeypatch.setattr(main.resolver, "resolve", lambda vid, private=False: Resolved("https://gv.test/a", {}, "audio/mp4", time.time() + 99, live_at))
 
     class Body(httpx.AsyncByteStream):
         async def __aiter__(self):
@@ -120,3 +120,19 @@ def test_stream_waits_for_available_at(monkeypatch):
     monkeypatch.setattr(main, "http", httpx.AsyncClient(transport=httpx.MockTransport(upstream)))
     r = c.get("/api/stream/x", headers={"Range": "bytes=0-"})
     assert r.status_code == 206 and r.content == b"abc"
+
+
+def test_uploads_resolve_with_account_cookies_only(monkeypatch):
+    seen = {}
+
+    def resolve(vid, private=False):
+        seen[vid] = private
+        raise RuntimeError("stop here")
+
+    monkeypatch.setattr(main.config, "DEMO", False)
+    monkeypatch.setattr(main.resolver, "resolve", resolve)
+    main.db.upsert_track({"video_id": "uplTEST0001", "title": "Mine"}, in_library=True, upload=True)
+    main.db.upsert_track({"video_id": "pubTEST0001", "title": "Theirs"})
+    assert c.get("/api/stream/uplTEST0001").status_code == 502
+    assert c.get("/api/stream/pubTEST0001").status_code == 502
+    assert seen == {"uplTEST0001": True, "pubTEST0001": False}

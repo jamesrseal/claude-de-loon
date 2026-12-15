@@ -7,3 +7,4 @@ browser.json
 cookies.txt
 .secret
 .venv/
+.upload-cookies.txt

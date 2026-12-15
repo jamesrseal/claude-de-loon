@@ -62,6 +62,24 @@ class FakeYTMusic:
         hot = sorted(self.library, key=lambda s: s["videoId"])[:25]
         buckets = ["Today", "Yesterday", "This week", "Last week", "November 2026", "October 2026"]
         self.history = [dict(s, played=r.choice(buckets)) for s in r.sample(hot, 20)]
+        # Uploads (built without `r`, so the rest of the fake world is unchanged): some by an
+        # artist YT Music knows, some by one it doesn't. Upload artists get private browse ids.
+        private = "FEmusic_library_privately_owned_artist_detail_"
+        known, unknown = lib_artists[0]["name"], "The Basement Tapes"
+        self.uploads = [
+            {
+                "entityId": f"t_po_demo{i}",
+                "videoId": f"upl{i:08d}",
+                "title": f"{'Live' if i < 4 else 'Demo'} Take {i + 1}",
+                "artists": [{"name": known if i < 4 else unknown, "id": private + ("a" if i < 4 else "b")}],
+                "album": {"name": "Uploads", "id": "FEmusic_library_privately_owned_release_detail_demo"},
+                "duration_seconds": 200 + i,
+                "thumbnails": [],
+                "likeStatus": "LIKE" if i == 0 else "INDIFFERENT",
+            }
+            for i in range(9)
+        ]
+        self.history.append(dict(self.uploads[5], played="Today"))
         self.r = r
 
     def get_library_songs(self, limit=25, **_):
@@ -69,6 +87,9 @@ class FakeYTMusic:
 
     def get_liked_songs(self, limit=100):
         return {"tracks": self.liked}
+
+    def get_library_upload_songs(self, limit=25, **_):
+        return self.uploads
 
     def get_library_artists(self, limit=25, **_):
         return [{"browseId": a["id"], "artist": a["name"], "thumbnails": []} for a in self.artists if a["id"] in self.lib_artist_ids]

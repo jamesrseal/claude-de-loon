@@ -307,7 +307,7 @@ class Engine:
     def explain(self, c: Cand, p: dict) -> dict:
         t, f, w = c.track, c.feats, p["weights"]
         contrib = {k: round((-1 if k in PENALTIES else 1) * w.get(k, 0) * v, 3) for k, v in f.items()}
-        reasons = [self.POOL_LABEL[c.pool]]
+        reasons = ["Your upload" if t.get("upload") else self.POOL_LABEL[c.pool]]
         if c.pool == "new_artists" and c.via:
             via = self.db.q("SELECT name FROM artists WHERE id=?", (c.via,))
             if via and via[0]["name"]:
@@ -329,6 +329,7 @@ class Engine:
             reasons.append("artist heard a lot lately")
         return {
             **{k: t[k] for k in ("video_id", "title", "artist", "artist_id", "album", "duration", "thumb", "liked", "rating", "in_library")},
+            "upload": bool(t.get("upload")),
             "artists": json.loads(t["artists"]) if isinstance(t["artists"], str) else t["artists"],
             "pool": c.pool,
             "score": round(c.score, 3),

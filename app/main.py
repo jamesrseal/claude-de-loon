@@ -45,7 +45,7 @@ if config.DEMO:
     ytm.PAUSE = 0  # no real servers to be polite to
 
 syncer = Syncer(db, client)
-resolver = Resolver(config.COOKIES_FILE)
+resolver = Resolver(config.COOKIES_FILE, config.AUTH_FILE)
 http = httpx.AsyncClient(timeout=httpx.Timeout(20, read=60), follow_redirects=True)
 
 @asynccontextmanager
@@ -104,7 +104,7 @@ async def login(request: Request):
 @app.get("/api/status")
 def status():
     c = db.q(
-        """SELECT SUM(in_library) lib, SUM(liked) liked, COUNT(*) total,
+        """SELECT SUM(in_library) lib, SUM(liked) liked, SUM(upload) uploads, COUNT(*) total,
                   (SELECT COUNT(*) FROM artists WHERE in_library=1) artists,
                   (SELECT COUNT(*) FROM plays WHERE imported=0) plays
            FROM tracks"""
@@ -349,11 +349,18 @@ async def stream(vid: str, request: Request):
 
         return Response(tone_wav(vid), media_type="audio/wav")
 
+    private = _is_upload(vid)
     for attempt in (1, 2):
         try:
-            r = await run_in_threadpool(resolver.resolve, vid)
+            r = await run_in_threadpool(resolver.resolve, vid, private)
         except Exception as e:
-            log.warning("resolve %s failed: %s", vid, e)
+            if private:
+                log.warning(
+                    "upload %s failed: %s — uploads play with your account's cookies: re-paste your headers "
+                    "in Settings, or put an exported cookies.txt in the config folder", vid, e,
+                )
+            else:
+                log.warning("resolve %s failed: %s", vid, e)
             raise HTTPException(502, "Couldn't get audio for this track")
         # YouTube's TV client (which yt-dlp picks when a JS runtime is present) issues URLs that
         # 403 until `available_at`, usually ~4s away. yt-dlp's own downloader waits; so must we.
@@ -377,13 +384,17 @@ async def stream(vid: str, request: Request):
     raise HTTPException(502, "Upstream refused the stream")
 
 
+def _is_upload(vid: str) -> bool:
+    return bool(db.q("SELECT 1 FROM tracks WHERE video_id=? AND upload=1", (vid,)))
+
+
 @app.post("/api/prefetch/{vid}")
 def prefetch(vid: str):
     """Resolve the next track while this one plays, so skipping doesn't mean ~7s of silence."""
     if not config.DEMO:
         def warm():
             try:
-                resolver.resolve(vid)
+                resolver.resolve(vid, _is_upload(vid))
             except Exception as e:
                 log.info("prefetch %s failed: %s", vid, e)
         threading.Thread(target=warm, daemon=True).start()

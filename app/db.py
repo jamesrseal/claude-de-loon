@@ -17,7 +17,8 @@ CREATE TABLE IF NOT EXISTS tracks(
   liked INTEGER NOT NULL DEFAULT 0,
   rating INTEGER NOT NULL DEFAULT 0,       -- local thumbs: 1 up, -1 down (never play)
   artist_rank INTEGER,                     -- position in artist's popularity list (0 = biggest hit)
-  source TEXT, first_seen REAL, updated REAL
+  source TEXT, first_seen REAL, updated REAL,
+  upload INTEGER NOT NULL DEFAULT 0        -- 1 = your own upload (private; needs your cookies to play)
 );
 CREATE INDEX IF NOT EXISTS tracks_artist ON tracks(artist_id);
 
@@ -61,7 +62,14 @@ class DB:
         self.lock = threading.RLock()
         with self.lock:
             self.conn.executescript(SCHEMA)
+            self._migrate()
             self.conn.commit()
+
+    def _migrate(self):
+        """Add columns that newer versions introduced to databases created by older ones."""
+        cols = {r["name"] for r in self.conn.execute("PRAGMA table_info(tracks)")}
+        if "upload" not in cols:
+            self.conn.execute("ALTER TABLE tracks ADD COLUMN upload INTEGER NOT NULL DEFAULT 0")
 
     # -- generic -----------------------------------------------------------
     def q(self, sql: str, args=()) -> list[sqlite3.Row]:
@@ -87,14 +95,14 @@ class DB:
         self.x("INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (k, json.dumps(v)))
 
     # -- tracks ------------------------------------------------------------
-    def upsert_track(self, t: dict, *, in_library=None, liked=None, artist_rank=None, source=None):
+    def upsert_track(self, t: dict, *, in_library=None, liked=None, artist_rank=None, source=None, upload=None):
         """Insert or update a normalized track. Flags only ever get *set*, never cleared, here."""
         now = time.time()
         with self.lock:
             self.conn.execute(
                 """INSERT INTO tracks(video_id,title,artists,artist_id,artist,album,duration,thumb,
-                                      in_library,liked,artist_rank,source,first_seen,updated)
-                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                                      in_library,liked,artist_rank,source,first_seen,updated,upload)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                    ON CONFLICT(video_id) DO UPDATE SET
                      title=excluded.title,
                      artists=CASE WHEN excluded.artists!='[]' THEN excluded.artists ELSE tracks.artists END,
@@ -107,11 +115,13 @@ class DB:
                      liked=MAX(tracks.liked, excluded.liked),
                      artist_rank=COALESCE(excluded.artist_rank, tracks.artist_rank),
                      source=COALESCE(tracks.source, excluded.source),
+                     upload=MAX(tracks.upload, excluded.upload),
                      updated=excluded.updated""",
                 (
                     t["video_id"], t["title"], json.dumps(t.get("artists") or []),
                     t.get("artist_id"), t.get("artist"), t.get("album"), t.get("duration"), t.get("thumb"),
                     1 if in_library else 0, 1 if liked else 0, artist_rank, source, now, now,
+                    1 if upload else 0,
                 ),
             )
             self.conn.commit()

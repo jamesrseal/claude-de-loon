@@ -21,6 +21,13 @@ log = logging.getLogger("deepcut.sync")
 ARTIST_TTL = 14 * 86400
 PAUSE = 0.35  # seconds between artist calls, to be polite
 
+PRIVATE_PREFIX = "FEmusic_library_privately_owned"  # ids of your uploads' artists and albums
+NAME_PREFIX = "name:"  # our id for an uploaded artist that YT Music doesn't know
+
+
+def is_private(browse_id) -> bool:
+    return isinstance(browse_id, str) and browse_id.startswith(PRIVATE_PREFIX)
+
 
 # ---------------------------------------------------------------------------
 # normalisation
@@ -44,7 +51,12 @@ def norm(t: dict) -> dict | None:
         return None
     if t.get("isAvailable") is False:
         return None
-    artists = [{"name": a.get("name"), "id": a.get("id")} for a in (t.get("artists") or []) if a.get("name")]
+    # Uploads credit "private" artists whose ids aren't real artist pages: keep the name only,
+    # and let Syncer.link_artists match it to the real artist.
+    artists = [
+        {"name": a.get("name"), "id": None if is_private(a.get("id")) else a.get("id")}
+        for a in (t.get("artists") or []) if a.get("name")
+    ]
     thumbs = t.get("thumbnails") or t.get("thumbnail") or []
     thumb = thumbs[-1]["url"] if thumbs else None
     album = t.get("album")
@@ -146,6 +158,7 @@ class Syncer:
             self.sync_library(yt)
             if full:
                 self.expand_artists(yt, settings)
+                self.link_artists()  # catalogues may have named artists your uploads credit
                 self.collect_radio(yt, settings)
             self.status["last"] = time.time()
             self.db.put("last_sync", self.status["last"])
@@ -172,6 +185,20 @@ class Syncer:
             if n:
                 self.db.upsert_track(n, in_library=True, liked=True, source="library")
 
+        self._stage("uploaded songs")
+        try:
+            uploads = yt.get_library_upload_songs(limit=None)
+        except Exception:  # uploads are a bonus; never let them sink the whole sync
+            log.warning("couldn't fetch uploads", exc_info=True)
+            uploads = []
+        for t in uploads:
+            n = norm(t)
+            if n:
+                self.db.upsert_track(n, in_library=True, liked=t.get("likeStatus") == "LIKE", source="upload", upload=True)
+
+        self._stage("play history")
+        self.import_history(yt.get_history())
+
         self._stage("library artists")
         for a in yt.get_library_artists(limit=None):
             if a.get("browseId"):
@@ -182,6 +209,7 @@ class Syncer:
                        thumb=COALESCE(excluded.thumb, artists.thumb)""",
                     (a["browseId"], a.get("artist"), thumbs[-1]["url"] if thumbs else None),
                 )
+        self.link_artists()
         # artists of library tracks count as "yours" even if YTM doesn't list them
         for r in self.db.q("SELECT DISTINCT artist_id, artist FROM tracks WHERE in_library=1 AND artist_id IS NOT NULL"):
             self.db.x(
@@ -189,8 +217,34 @@ class Syncer:
                 (r["artist_id"], r["artist"]),
             )
 
-        self._stage("play history")
-        self.import_history(yt.get_history())
+    def link_artists(self):
+        """Give tracks with no artist id (mostly uploads) the id of the real artist with the same
+        name, so spacing, fatigue and blocking treat an artist's uploads and catalogue as one.
+        With no match yet, use a stable 'name:' id; a later sync relinks it once the artist shows up."""
+        real = {}
+        for r in self.db.q(
+            f"SELECT id, name FROM artists WHERE name IS NOT NULL AND id NOT LIKE '{NAME_PREFIX}%' ORDER BY in_library ASC"
+        ):
+            real[r["name"].casefold()] = r["id"]  # library artists come last, so they win ties
+        rows = self.db.q(
+            f"SELECT DISTINCT artist_id, artist FROM tracks WHERE artist IS NOT NULL AND (artist_id IS NULL OR artist_id LIKE '{NAME_PREFIX}%')"
+        )
+        for r in rows:
+            key = r["artist"].casefold()
+            new = real.get(key) or NAME_PREFIX + key
+            if new == r["artist_id"]:
+                continue
+            if r["artist_id"]:  # relinking a placeholder: keep a block on it
+                self.db.x(
+                    "UPDATE artists SET blocked=1 WHERE id=? AND EXISTS(SELECT 1 FROM artists WHERE id=? AND blocked=1)",
+                    (new, r["artist_id"]),
+                )
+                self.db.x("UPDATE tracks SET artist_id=? WHERE artist_id=?", (new, r["artist_id"]))
+            else:
+                self.db.x("UPDATE tracks SET artist_id=? WHERE artist_id IS NULL AND artist=?", (new, r["artist"]))
+        self.db.x(
+            f"DELETE FROM artists WHERE id LIKE '{NAME_PREFIX}%' AND id NOT IN (SELECT DISTINCT artist_id FROM tracks WHERE artist_id IS NOT NULL)"
+        )
 
     def import_history(self, history: list[dict]):
         """YTM history is coarse (one row per song, bucketed by day/week/month), so it only seeds
@@ -244,8 +298,9 @@ class Syncer:
         top = self.db.q(
             """SELECT a.id, a.fetched, COUNT(t.video_id) n FROM artists a
                LEFT JOIN tracks t ON t.artist_id=a.id AND t.in_library=1
-               WHERE a.in_library=1 AND a.blocked=0 GROUP BY a.id ORDER BY n DESC LIMIT ?""",
-            (int(s["expand_artists"]),),
+               WHERE a.in_library=1 AND a.blocked=0 AND a.id NOT LIKE ?
+               GROUP BY a.id ORDER BY n DESC LIMIT ?""",
+            (NAME_PREFIX + "%", int(s["expand_artists"])),
         )
         known = {r["id"] for r in self.db.q("SELECT id FROM artists WHERE in_library=1")}
         for i, r in enumerate(top):
@@ -273,7 +328,8 @@ class Syncer:
     # -- stage 3: radio edges --------------------------------------------------------
     def collect_radio(self, yt, s: dict, seeds: list[str] | None = None):
         if seeds is None:
-            liked = [r["video_id"] for r in self.db.q("SELECT video_id FROM tracks WHERE in_library=1")]
+            # uploads have no YT Music radio
+            liked = [r["video_id"] for r in self.db.q("SELECT video_id FROM tracks WHERE in_library=1 AND upload=0")]
             seeds = random.sample(liked, min(len(liked), int(s["radio_seeds"])))
         for i, vid in enumerate(seeds):
             self._stage(f"radio {i + 1}/{len(seeds)}")
