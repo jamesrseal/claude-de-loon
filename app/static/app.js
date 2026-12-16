@@ -162,6 +162,16 @@
   const streamUrl = (vid) => "api/stream/" + encodeURIComponent(vid) + (S.streamKey ? "?k=" + S.streamKey : "");
   const canReuse = (t) => volWorks && !S.casting && standby._vid === t.video_id && !!standby.getAttribute("src");
   function retire(el) { el.pause(); el._fade = 1; el._vid = null; el.removeAttribute("src"); el.load(); }
+  // How long the playing song is. YouTube's audio files are fragmented MP4, and Safari on iPhone
+  // guesses their length, often far too long, then plays silence up to its guess before "ended".
+  // YouTube Music's length is right, so use it whenever the browser's figure runs well past it.
+  const overguessed = (t) => !!t && t.duration > 0 && !(audio.duration <= t.duration + 3);
+  function songLength() {
+    const t = S.current, d = audio.duration && isFinite(audio.duration) ? audio.duration : 0;
+    return overguessed(t) ? t.duration : d || (t && t.duration) || 0;
+  }
+  // The song is really over (past YouTube Music's length), though the browser hasn't said so.
+  const pastEnd = (slack) => overguessed(S.current) && audio.currentTime >= S.current.duration + slack;
   let fadeT = null, fadeEls = null;
   function startFade(out, inn, secs) {
     const t0 = performance.now(); fadeEls = [out, inn];
@@ -244,7 +254,7 @@
     const t = S.current;
     if (!t) return;
     const listened = audio.currentTime || 0;
-    const dur = audio.duration && isFinite(audio.duration) ? audio.duration : t.duration || 0;
+    const dur = songLength();
     const skipped = skippedByUser && dur > 0 && listened < dur * 0.5;
     api("event", { video_id: t.video_id, listened, duration: dur, skipped }).catch(() => {});
     S.history.push(t);
@@ -365,12 +375,16 @@
   onAudio("play", () => document.body.classList.add("playing"));
   onAudio("pause", () => { document.body.classList.remove("playing"); if (S.current && !fadeT) persist(); }); // save the exact position
   onAudio("playing", () => { S.errStreak = 0; $("#playBanner").hidden = true; playedOnce = true; setLoading(false); });
-  onAudio("waiting", () => { if (!audio.paused) setLoading(true); }); // buffering mid-song, e.g. after a seek
+  onAudio("waiting", () => {
+    if (pastEnd(-1.5)) return songEnded(); // Safari ran out of song but thinks there's more: move on
+    if (!audio.paused) setLoading(true); // buffering mid-song, e.g. after a seek
+  });
   onAudio("loadedmetadata", () => { if (S.resumeAt) { audio.currentTime = S.resumeAt; S.resumeAt = 0; } });
-  onAudio("ended", () => {
+  onAudio("ended", () => songEnded());
+  function songEnded() {
     if (S.repeat && S.current) {
       // Repeat one: count the full listen, then go round again.
-      const d = audio.duration && isFinite(audio.duration) ? audio.duration : S.current.duration || 0;
+      const d = songLength();
       api("event", { video_id: S.current.video_id, listened: d, duration: d, skipped: false }).catch(() => {});
       audio.currentTime = 0; audio.play().catch(() => {});
       return;
@@ -383,7 +397,7 @@
       return;
     }
     next(false);
-  });
+  }
   onAudio("error", () => {
     if (!S.current || !audio.getAttribute("src")) return;
     setLoading(false);
@@ -403,7 +417,9 @@
   const seek = $("#seek");
   let lastSave = 0;
   onAudio("timeupdate", () => {
-    const d = audio.duration && isFinite(audio.duration) ? audio.duration : (S.current && S.current.duration) || 0;
+    // Lengths are whole seconds, so allow one more before deciding Safari is playing silence.
+    if (pastEnd(1)) return songEnded();
+    const d = songLength();
     const remaining = d ? d - audio.currentTime : Infinity;
     preloadNext(remaining);
     const cf = +S.settings.crossfade || 0;
@@ -427,13 +443,13 @@
     seeking = true;
     const p = seek.value / 10;
     seek.style.setProperty("--p", p + "%");
-    const d = audio.duration && isFinite(audio.duration) ? audio.duration : (S.current && S.current.duration) || 0;
+    const d = songLength();
     if (!d) return hideSeekTip();
     seekTip.textContent = fmt((seek.value / 1000) * d);
     seekTip.style.left = `calc(${p}% + ${7 - 0.14 * p}px)`; // follow the 14px handle's centre
     seekTip.hidden = false;
   });
-  seek.addEventListener("change", () => { const d = audio.duration; if (d) audio.currentTime = (seek.value / 1000) * d; seeking = false; hideSeekTip(); });
+  seek.addEventListener("change", () => { const d = songLength(); if (d) audio.currentTime = (seek.value / 1000) * d; seeking = false; hideSeekTip(); });
   ["pointerup", "pointercancel", "blur"].forEach((ev) => seek.addEventListener(ev, hideSeekTip));
 
   // Volume. iPhones and iPads ignore page volume (only the hardware buttons work), so hide it there.
@@ -493,7 +509,7 @@
       k: prev,
       h: () => { audio.currentTime = Math.max(0, audio.currentTime - 10); }, // jump 10 seconds back
       l: () => { // jump 10 seconds ahead, stopping short of the end
-        const d = audio.duration && isFinite(audio.duration) ? audio.duration : 0;
+        const d = songLength();
         if (d) audio.currentTime = Math.min(audio.currentTime + 10, Math.max(0, d - 1));
       },
       m: () => { if (volWorks) { $("#btnMute").click(); toast(S.muted ? "Muted" : `Volume ${vol.value}%`); } },
@@ -605,6 +621,13 @@
     renderSleep();
   }
   setInterval(checkSleep, 5000);
+  // Backstop for Safari's long guesses: playing, at the real end, and the clock hasn't moved.
+  let lastAt = -1;
+  setInterval(() => {
+    const at = audio.currentTime;
+    if (!audio.paused && at === lastAt && pastEnd(-1.5)) songEnded();
+    lastAt = at;
+  }, 2500);
   function fadeOutAndPause() { // a gentle 6-second fade, then pause
     endFade();
     if (!volWorks) { audio.pause(); return; }
