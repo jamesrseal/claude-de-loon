@@ -306,3 +306,11 @@ def test_share_and_import():
     assert got["temperature"] == 0.8 and got["name"] == "Deep Cuts"
     r = c.post("/api/share/open", json={"text": "nonsense"})
     assert r.status_code == 400 and "LOON1" in r.json()["detail"]
+
+
+def test_browsers_check_for_updates():
+    r = c.get("/static/app.js")
+    assert r.status_code == 200 and r.headers["cache-control"] == "no-cache"
+    assert c.get("/static/app.js", headers={"if-none-match": r.headers["etag"]}).status_code == 304  # cheap when unchanged
+    assert c.get("/").headers["cache-control"] == "no-cache"
+    assert "cache-control" not in c.get("/api/me").headers  # only the page's own files

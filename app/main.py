@@ -220,6 +220,18 @@ async def guard(request: Request, call_next):
     return HTMLResponse(_setup_page() if accounts.count() == 0 else _login_page())
 
 
+@app.middleware("http")
+async def fresh_after_updates(request: Request, call_next):
+    """The page, its script and its styles: browsers check for a newer copy on every visit (a quick
+    "not modified" when nothing changed), so an updated container shows up straight away instead
+    of after the browser's own guess at how long its saved copy stays good."""
+    resp = await call_next(request)
+    p = request.url.path
+    if (p == "/" or p.startswith("/static/") or p.endswith(".webmanifest")) and "cache-control" not in resp.headers:
+        resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
 @app.post("/login")
 async def login(request: Request):
     form = await request.form()
