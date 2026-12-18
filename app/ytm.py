@@ -125,26 +125,88 @@ def history_bucket_ts(label: str, now: float | None = None) -> float:
 # client
 # ---------------------------------------------------------------------------
 
-def make_client(auth_file, demo: bool):
+YTM_ORIGIN = "https://music.youtube.com"
+FIREFOX_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:146.0) Gecko/20100101 Firefox/146.0"
+
+
+def headers_from_cookiefile(cookies_file, base: dict | None = None, now: float | None = None) -> dict | None:
+    """ytmusicapi browser headers made from a cookies.txt, so that one file can do for syncing as
+    well as playback. `base` (your pasted headers, if any) says which of your Google accounts to
+    use. None if the file has no YouTube sign-in that ytmusicapi can work with."""
+    try:
+        text = cookies_file.read_text(encoding="utf-8", errors="replace")
+    except (OSError, AttributeError):
+        return None
+    now = time.time() if now is None else now
+    jar: dict[str, str] = {}
+    for line in text.splitlines():
+        line = line.rstrip("\r")
+        if line.startswith("#HttpOnly_"):
+            line = line[len("#HttpOnly_"):]
+        elif not line.strip() or line.startswith("#"):
+            continue
+        f = line.split("\t")
+        if len(f) != 7:
+            continue
+        domain, _, _, _, expires, name, value = f
+        d = domain.lower().lstrip(".")
+        if d != "youtube.com" and not d.endswith(".youtube.com"):
+            continue
+        try:
+            exp = int(float(expires))
+        except ValueError:
+            exp = 0
+        if exp and exp < now:
+            continue
+        if name not in jar or d == "music.youtube.com":  # YouTube Music's own cookie wins
+            jar[name] = value
+    if "__Secure-3PAPISID" not in jar:  # ytmusicapi signs each request with it
+        return None
+    base = {k.lower(): v for k, v in (base or {}).items()}
+    h = {
+        "user-agent": FIREFOX_UA,
+        "accept": "*/*",
+        "accept-language": base.get("accept-language", "en-US,en;q=0.5"),
+        "content-type": "application/json",
+        "x-goog-authuser": base.get("x-goog-authuser", "0"),
+        "x-origin": YTM_ORIGIN,
+        "origin": YTM_ORIGIN,
+        "authorization": "SAPISIDHASH 0_0",  # ytmusicapi works out the real one for each request
+        "cookie": "; ".join(f"{k}={v}" for k, v in jar.items()),
+    }
+    if base.get("x-goog-pageid"):  # a brand account
+        h["x-goog-pageid"] = base["x-goog-pageid"]
+    return h
+
+
+def make_client(auth_file, demo: bool, cookie_headers: dict | None = None):
+    """A YouTube Music client: from cookie_headers if given, else from your pasted headers."""
     if demo:
         from .demo import FakeYTMusic
         return FakeYTMusic()
-    if not auth_file.exists():
+    if cookie_headers is None and not auth_file.exists():
         return None
     from ytmusicapi import YTMusic
-    return YTMusic(str(auth_file))
+    return YTMusic(cookie_headers if cookie_headers is not None else str(auth_file))
 
 
-AUTH_EXPIRED = "YouTube Music rejected your saved headers (they've probably expired). Paste fresh ones in Settings → Connect your account."
+AUTH_EXPIRED = ("YouTube Music has signed this server out. Add a fresh cookies.txt (or paste fresh headers) "
+                "in Settings → YouTube Music.")
+SIGNED_OUT = ("signInEndpoint", "Sign in to listen")  # in the signed-out page YT Music now sends instead
+
+
+def is_signed_out(e: Exception) -> bool:
+    """Whether YouTube Music treated the request as signed out. Expired sign-ins used to get a
+    non-JSON page (a bare JSON parse error in ytmusicapi) or a 401; now they often get the page a
+    signed-out visitor sees, which ytmusicapi can't find your library in."""
+    msg = str(e)
+    return (isinstance(e, json.JSONDecodeError)
+            or any(s in msg for s in ("401", "403", "Unauthorized", "Forbidden"))
+            or any(s in msg for s in SIGNED_OUT))
 
 
 def friendly_error(e: Exception) -> str:
-    """Expired browser headers make YT Music answer with a non-JSON page, which ytmusicapi
-    surfaces as a bare JSON parse error. Say what actually went wrong."""
-    msg = str(e)
-    if isinstance(e, json.JSONDecodeError) or any(s in msg for s in ("401", "403", "Unauthorized", "Forbidden")):
-        return AUTH_EXPIRED
-    return msg
+    return AUTH_EXPIRED if is_signed_out(e) else str(e)
 
 
 # ---------------------------------------------------------------------------
@@ -162,9 +224,10 @@ def due_sync(now: float, last: float | None, last_full: float | None, day: float
 
 
 class Syncer:
-    def __init__(self, db: DB, client_factory):
+    def __init__(self, db: DB, client_factory, on_signed_out=None):
         self.db = db
         self.client_factory = client_factory
+        self.on_signed_out = on_signed_out  # called when YT Music says signed out: True = try again
         self.status = {
             "running": False, "stage": "idle", "error": None,
             "last": db.get("last_sync"), "last_full": db.get("last_full_sync"),
@@ -185,20 +248,13 @@ class Syncer:
     def _run(self, settings: dict, full: bool):
         self.status.update(running=True, error=None)
         try:
-            yt = self.client_factory()
-            if yt is None:
-                raise RuntimeError("Not connected to YouTube Music yet — paste your headers in Settings.")
-            self.sync_library(yt)
-            if full:
-                self.expand_artists(yt, settings)
-                self.link_artists()  # catalogues may have named artists your uploads credit
-                self.collect_radio(yt, settings)
-            self.check_releases(yt, settings)
-            self.status["last"] = time.time()
-            self.db.put("last_sync", self.status["last"])
-            if full:
-                self.status["last_full"] = self.status["last"]
-                self.db.put("last_full_sync", self.status["last"])
+            try:
+                self._sync_all(self.client_factory(), settings, full)
+            except Exception as e:
+                if not (is_signed_out(e) and self.on_signed_out and self.on_signed_out()):
+                    raise
+                log.warning("YouTube Music signed out the saved headers; syncing with cookies.txt instead")
+                self._sync_all(self.client_factory(), settings, full)
             self._stage("done")
         except Exception as e:  # surface to UI
             log.exception("sync failed")
@@ -207,6 +263,21 @@ class Syncer:
         finally:
             self.status["running"] = False
             self._lock.release()
+
+    def _sync_all(self, yt, settings: dict, full: bool):
+        if yt is None:
+            raise RuntimeError("Not connected to YouTube Music yet. Add a cookies.txt or paste your headers in Settings.")
+        self.sync_library(yt)
+        if full:
+            self.expand_artists(yt, settings)
+            self.link_artists()  # catalogues may have named artists your uploads credit
+            self.collect_radio(yt, settings)
+        self.check_releases(yt, settings)
+        self.status["last"] = time.time()
+        self.db.put("last_sync", self.status["last"])
+        if full:
+            self.status["last_full"] = self.status["last"]
+            self.db.put("last_full_sync", self.status["last"])
 
     # -- stage 1: your stuff --------------------------------------------------
     def sync_library(self, yt):

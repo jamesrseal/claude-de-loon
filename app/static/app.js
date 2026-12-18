@@ -1288,6 +1288,7 @@
     const c = st.counts;
     renderAccount(st);
     $("#connStatus").innerHTML = st.demo ? "Demo mode — a made-up account so you can try things out."
+      : st.sync_via === "cookies" ? "Connected through your cookies file."
       : st.connected ? "Connected." : "Not connected yet.";
     $("#setupBox").open = !st.connected;
     renderCookies(st.cookies || {});

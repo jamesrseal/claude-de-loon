@@ -339,7 +339,7 @@ def _user_row(u: dict) -> dict:
     sp_dir = config.CONFIG_DIR / u["data_dir"] if u["data_dir"] else config.CONFIG_DIR
     out = public(u)
     out.pop("data_dir", None)
-    return {**out, "connected": config.DEMO or (sp_dir / "browser.json").exists()}
+    return {**out, "connected": config.DEMO or (sp_dir / "browser.json").exists() or (sp_dir / "cookies.txt").exists()}
 
 
 @app.get("/api/users")
@@ -422,6 +422,7 @@ def status(request: Request, sp: Me):
     u = request.state.user
     return {
         "connected": sp.connected,
+        "sync_via": sp.sync_via(),
         "demo": config.DEMO,
         "sync": sp.syncer.status,
         "counts": dict(c),
@@ -468,6 +469,7 @@ def setup(request: Request, sp: Me, body: SetupIn):
             400, "YouTube Music didn't accept those headers. Make sure you're signed in, then copy them again from a fresh browse request."
         )
     tmp.replace(sp.auth_file)
+    sp.db.put("headers_signed_out", None)  # fresh headers get a fresh start
     sp.reset_client()
     return {"ok": True, "account": account}
 
@@ -491,6 +493,7 @@ def cookies_add(request: Request, sp: Me, body: CookiesIn):
     cookies.save(sp.cookies_file, content)
     sp.db.put("cookies_added", time.time())
     sp.db.put("cookies_problem", None)  # a fresh file gets a fresh start
+    sp.reset_client()  # it may be what syncs
     log.info("account %s added a cookies.txt (%d cookies)", sp.uid, n)
     return {"ok": True, "cookies": _cookie_info(sp)}
 
@@ -500,6 +503,7 @@ def cookies_remove(sp: Me):
     sp.cookies_file.unlink(missing_ok=True)
     sp.db.put("cookies_added", None)
     sp.db.put("cookies_problem", None)
+    sp.reset_client()
     log.info("account %s removed its cookies.txt", sp.uid)
     return {"ok": True, "cookies": _cookie_info(sp)}
 

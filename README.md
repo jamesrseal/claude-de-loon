@@ -201,6 +201,8 @@ This is ytmusicapi's [browser authentication](https://ytmusicapi.readthedocs.io/
 2. In a private window, sign in at music.youtube.com, then click the extension → format **Netscape** → **Export**.
 3. Close the private window straight away (don't sign out: YouTube refreshes the cookies of an open session), then add the file in Settings.
 
+**A cookies.txt can also do the syncing.** If you haven't pasted headers, or YouTube Music signs them out (the sync would otherwise fail with a "Sign in to listen" page), syncing switches to your cookies.txt on its own, so one file keeps everything connected. Settings then says *Connected through your cookies file*. Pasting fresh headers switches back.
+
 A cookies.txt is a sign-in, so Claude de Loon is careful with it. It's only accepted over HTTPS or from a device on the server's own network, never over plain HTTP from outside. Only its YouTube and Google cookies are kept. It's saved in your account's data folder, readable by the server only. It's never sent back to any browser. Each account has its own. The headers you paste follow the same HTTPS-or-home-network rule.
 
 ### Your uploads
