@@ -265,11 +265,9 @@ details summary { cursor: pointer; color: var(--amber2); }
   #view-now .art-wrap { grid-row: span 6; }
 }
 
-/* below the player (wide screens): Up next, Lyrics, Artist */
-.below { display: none; }
-@media (min-width: 900px) {
-  #view-now .below { display: block; grid-column: 1 / -1; margin-top: 36px; border-top: 1px solid var(--line); padding-top: 16px; }
-}
+/* below the player: Up next, Lyrics, Artist (scroll down to them on a phone) */
+.below { margin-top: 28px; border-top: 1px solid var(--line); padding-top: 16px; }
+@media (min-width: 900px) { #view-now .below { grid-column: 1 / -1; margin-top: 36px; } }
 .ptabs { display: flex; gap: 8px; }
 .ptabs button { border: 1px solid var(--line); border-radius: 99px; padding: 7px 16px; font-size: 14px; color: var(--ink2); }
 .ptabs button[aria-selected=true] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
@@ -284,7 +282,7 @@ details summary { cursor: pointer; color: var(--amber2); }
 .upnext li.dragging { opacity: .4; }
 .upnext li.drop-before { box-shadow: inset 0 2px 0 var(--amber); }
 .upnext li.drop-after { box-shadow: inset 0 -2px 0 var(--amber); }
-.upnext .grip { color: var(--ink3); cursor: grab; width: 32px; height: 40px; display: grid; place-items: center; font-size: 18px; }
+.upnext .grip { color: var(--ink3); cursor: grab; width: 32px; height: 44px; display: grid; place-items: center; font-size: 18px; touch-action: none; }
 .upnext .grip:focus-visible { color: var(--amber2); }
 .upnext .dot { margin: 0; width: 8px; height: 8px; }
 .upnext .u-play { text-align: left; min-width: 0; padding: 8px 0; }
@@ -316,6 +314,16 @@ details summary { cursor: pointer; color: var(--amber2); }
 .mini .cuts .t1 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .upnext li.empty { display: block; border: 0; }
 .upnext li.empty:hover { background: none; }
+@media (max-width: 899px) { /* phones: the same tabs, narrower */
+  .upnext li { grid-template-columns: 32px 10px minmax(0, 1fr) 40px 40px; gap: 0 8px; }
+  .upnext .u-why { display: none; }
+  .lyrics .lines { max-height: 360px; }
+  .lyrics .lines p { font-size: 20px; }
+  .lyrics .plain { font-size: 17px; max-height: 360px; }
+  .mini { grid-template-columns: minmax(0, 1fr); gap: 24px; }
+  .pane-foot { flex-direction: column; gap: 8px; }
+  .pane { min-height: 0; }
+}
 .mini .release b { display: block; font-size: 12px; letter-spacing: .4px; text-transform: uppercase; color: var(--amber); font-weight: 500; }
 .mini .release small { color: var(--ink2); font-size: 13px; }
 #cookieBox { margin-top: 12px; }

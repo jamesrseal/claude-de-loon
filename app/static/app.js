@@ -184,9 +184,13 @@
   $("#btnReroll").onclick = () => fill(15, true);
 
   // ---------------------------------------------------------------- below the player
-  // On wide screens, tabs fill the space under the player: Up next, Lyrics and Artist. The tab you
-  // used last stays open; Lyrics and Artist only load while they're showing.
-  const wide = matchMedia("(min-width: 900px)");
+  // Tabs under the player: Up next, Lyrics and Artist (on a phone, scroll down to them). The tab
+  // you used last stays open. Lyrics and Artist only load while they're open and in view, so a
+  // phone that never scrolls down doesn't fetch them.
+  let belowInView = false;
+  if ("IntersectionObserver" in window) {
+    new IntersectionObserver((es) => { belowInView = es[es.length - 1].isIntersecting; if (belowInView) refreshBelow(); }).observe($("#below"));
+  } else belowInView = true;
   const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
   const PANES = ["up", "lyrics", "artist"];
   const curPane = () => S.pane || (S.pane = PANES.includes(store.get("pane")) ? store.get("pane") : "up");
@@ -202,10 +206,9 @@
       b.setAttribute("aria-selected", String(n === p)); b.tabIndex = n === p ? 0 : -1;
       $("#pane-" + n).hidden = n !== p;
     }
-    if (!wide.matches || !$("#view-now").classList.contains("active")) return;
+    if (!belowInView || !$("#view-now").classList.contains("active")) return;
     if (p === "lyrics") loadLyrics(); else if (p === "artist") loadArtistMini();
   }
-  wide.addEventListener("change", refreshBelow);
   $(".ptabs").addEventListener("click", (e) => { const b = e.target.closest("[data-pane]"); if (b) showPane(b.dataset.pane); });
   $(".ptabs").addEventListener("keydown", (e) => { // arrow keys move between the tabs
     const i = PANES.indexOf(curPane());
@@ -217,7 +220,7 @@
   // Up next: the next few songs. Click one to play it, drag to reorder (or arrow keys on ⠿), ✕ to remove.
   function renderUpNext() {
     $("#upNext").innerHTML = S.queue.slice(0, 8).map((t, i) => `
-      <li data-i="${i}" draggable="true">
+      <li data-i="${i}">
         <button class="grip" data-grip="${i}" aria-label="Move ${esc(t.title)}: up and down arrow keys" title="Drag to reorder">⠿</button>
         <span class="dot ${esc(t.pool || "")}" title="${esc((POOLS[t.pool] || [t.manual ? "Added by you" : ""])[0])}"></span>
         <button class="u-play" data-uplay="${i}" title="Play now"><div class="t1">${esc(t.title)}</div><div class="t2">${esc(t.artist || "")}</div></button>
@@ -246,29 +249,31 @@
     moveQueued(i, to);
     const again = upList.querySelector(`[data-grip="${to}"]`); if (again) again.focus();
   });
-  let dragFrom = null;
+  // Dragging ⠿ with a mouse, finger or pen (pointer events, so it works on phones too).
+  let drag = null; // { from, to, id }
   const clearDrop = () => upList.querySelectorAll(".drop-before,.drop-after,.dragging").forEach((x) => x.classList.remove("drop-before", "drop-after", "dragging"));
-  upList.addEventListener("dragstart", (e) => {
-    const li = e.target.closest("li[data-i]"); if (!li) return;
-    dragFrom = +li.dataset.i; li.classList.add("dragging");
-    e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", li.dataset.i);
-  });
-  upList.addEventListener("dragover", (e) => {
-    const li = e.target.closest("li[data-i]"); if (!li || dragFrom === null) return;
+  upList.addEventListener("pointerdown", (e) => {
+    const g = e.target.closest("[data-grip]"); if (!g || e.button > 0) return;
     e.preventDefault();
-    const after = e.clientY > li.getBoundingClientRect().top + li.offsetHeight / 2;
-    upList.querySelectorAll(".drop-before,.drop-after").forEach((x) => x.classList.remove("drop-before", "drop-after"));
-    li.classList.add(after ? "drop-after" : "drop-before");
+    drag = { from: +g.dataset.grip, to: null, id: e.pointerId };
+    try { g.setPointerCapture(e.pointerId); } catch {} // keeps the moves coming while the finger leaves ⠿
+    g.closest("li").classList.add("dragging");
   });
-  upList.addEventListener("drop", (e) => {
-    const li = e.target.closest("li[data-i]"); if (!li || dragFrom === null) return;
-    e.preventDefault();
-    let to = +li.dataset.i + (li.classList.contains("drop-after") ? 1 : 0);
-    if (to > dragFrom) to--;
-    const from = dragFrom; dragFrom = null; clearDrop();
-    moveQueued(from, to);
+  upList.addEventListener("pointermove", (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const rows = [...upList.querySelectorAll("li[data-i]")];
+    let to = rows.length; // below the last row
+    for (const li of rows) { const r = li.getBoundingClientRect(); if (e.clientY < r.top + r.height / 2) { to = +li.dataset.i; break; } }
+    drag.to = to;
+    rows.forEach((li) => li.classList.remove("drop-before", "drop-after"));
+    if (to < rows.length) rows[to].classList.add("drop-before"); else if (rows.length) rows[rows.length - 1].classList.add("drop-after");
   });
-  upList.addEventListener("dragend", () => { dragFrom = null; clearDrop(); });
+  upList.addEventListener("pointerup", (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const { from, to } = drag; drag = null; clearDrop();
+    if (to !== null) moveQueued(from, to > from ? to - 1 : to);
+  });
+  upList.addEventListener("pointercancel", (e) => { if (drag && e.pointerId === drag.id) { drag = null; clearDrop(); } });
 
   // Lyrics: YouTube Music's, timed to the song when it has them that way.
   const lyricsCache = new Map();
