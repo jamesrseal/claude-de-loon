@@ -71,6 +71,10 @@ CREATE TABLE IF NOT EXISTS edges(            -- "YT Music radio for src containe
 
 CREATE TABLE IF NOT EXISTS profiles(name TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT);
+
+CREATE TABLE IF NOT EXISTS lyrics(           -- YouTube Music's lyrics for a song, kept for a while
+  video_id TEXT PRIMARY KEY, data TEXT NOT NULL, fetched REAL NOT NULL
+);
 """
 
 

@@ -116,6 +116,45 @@ def test_artist_page():
     assert c.get("/api/artist/UCnobody").status_code == 404
 
 
+def test_lyrics():
+    sp = synced()
+    vids = [r["video_id"] for r in sp.db.q("SELECT video_id FROM tracks WHERE in_library=1 LIMIT 40")]
+    has = [v for v in vids if sum(map(ord, v)) % 5]  # the demo account gives most songs lyrics
+    none = [v for v in vids if not sum(map(ord, v)) % 5]
+    d = c.get(f"/api/lyrics/{has[0]}").json()
+    assert d["kind"] == "timed" and d["source"]
+    ts = [l["t"] for l in d["lines"]]
+    assert ts == sorted(ts) and all(l["text"] for l in d["lines"])
+    assert sp.db.q("SELECT 1 FROM lyrics WHERE video_id=?", (has[0],))  # kept, so YouTube Music is asked once
+    if none:
+        assert c.get(f"/api/lyrics/{none[0]}").json()["kind"] == "none"
+    assert c.get("/api/lyrics/not a song!").status_code in (400, 404)
+
+
+def test_fetch_lyrics_shapes():
+    from types import SimpleNamespace
+
+    from app.ytm import fetch_lyrics
+
+    class YT:
+        def __init__(self, lyrics, timed_fails=False):
+            self.lyrics, self.timed_fails = lyrics, timed_fails
+
+        def get_watch_playlist(self, videoId, limit=1):
+            return {"tracks": [], "lyrics": "MPLYx" if self.lyrics else None}
+
+        def get_lyrics(self, browseId, timestamps=False):
+            if timestamps and self.timed_fails:
+                raise KeyError("timedLyricsData")
+            if timestamps:
+                return {"lyrics": [SimpleNamespace(text="la", start_time=1200, end_time=2000, id=1)], "source": "Source: X", "hasTimestamps": True}
+            return {"lyrics": "la\nla", "source": None, "hasTimestamps": False}
+
+    assert fetch_lyrics(YT(None), "v") == {"kind": "none"}
+    assert fetch_lyrics(YT(True), "v") == {"kind": "timed", "lines": [{"t": 1200, "text": "la"}], "source": "Source: X"}
+    assert fetch_lyrics(YT(True, timed_fails=True), "v") == {"kind": "plain", "text": "la\nla", "source": None}
+
+
 def test_merge_alternates_and_spaces_artists():
     mine = [{"video_id": f"m{i}", "artist_id": "A" if i < 3 else f"m{i}"} for i in range(6)]
     theirs = [{"video_id": f"t{i}", "artist_id": f"t{i}"} for i in range(6)] + [{"video_id": "m5", "artist_id": "m5"}]

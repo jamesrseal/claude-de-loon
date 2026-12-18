@@ -115,6 +115,7 @@
     if (name === "settings") refreshSettings();
     if (name === "tune") renderTune();
     if (name === "new") loadReleases(true);
+    if (name === "now") refreshBelow();
     window.scrollTo(0, 0);
   }
   document.querySelectorAll("[data-go]").forEach((b) => b.addEventListener("click", () => { backTo.length = 0; go(b.dataset.go); }));
@@ -172,6 +173,7 @@
     const bb = $("#blendBanner");
     bb.classList.toggle("hidden", !S.blend);
     if (S.blend) bb.querySelector("span").textContent = `Blend with ${S.blend.name}: your picks and songs from their library, in turn`;
+    renderUpNext();
   }
   $("#queue").addEventListener("click", (e) => {
     const rm = e.target.closest("[data-rm]");
@@ -180,6 +182,184 @@
     if (li) { const [t] = S.queue.splice(+li.dataset.i, 1); finish(true); play(t); }
   });
   $("#btnReroll").onclick = () => fill(15, true);
+
+  // ---------------------------------------------------------------- below the player
+  // On wide screens, tabs fill the space under the player: Up next, Lyrics and Artist. The tab you
+  // used last stays open; Lyrics and Artist only load while they're showing.
+  const wide = matchMedia("(min-width: 900px)");
+  const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const PANES = ["up", "lyrics", "artist"];
+  const curPane = () => S.pane || (S.pane = PANES.includes(store.get("pane")) ? store.get("pane") : "up");
+  function showPane(name, focus = false) {
+    S.pane = name; store.set("pane", name);
+    refreshBelow();
+    if (focus) $("#ptab-" + name).focus();
+  }
+  function refreshBelow() {
+    const p = curPane();
+    for (const n of PANES) {
+      const b = $("#ptab-" + n);
+      b.setAttribute("aria-selected", String(n === p)); b.tabIndex = n === p ? 0 : -1;
+      $("#pane-" + n).hidden = n !== p;
+    }
+    if (!wide.matches || !$("#view-now").classList.contains("active")) return;
+    if (p === "lyrics") loadLyrics(); else if (p === "artist") loadArtistMini();
+  }
+  wide.addEventListener("change", refreshBelow);
+  $(".ptabs").addEventListener("click", (e) => { const b = e.target.closest("[data-pane]"); if (b) showPane(b.dataset.pane); });
+  $(".ptabs").addEventListener("keydown", (e) => { // arrow keys move between the tabs
+    const i = PANES.indexOf(curPane());
+    const j = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: PANES.length - 1 }[e.key];
+    if (j === undefined) return;
+    e.preventDefault(); showPane(PANES[(j + PANES.length) % PANES.length], true);
+  });
+
+  // Up next: the next few songs. Click one to play it, drag to reorder (or arrow keys on ⠿), ✕ to remove.
+  function renderUpNext() {
+    $("#upNext").innerHTML = S.queue.slice(0, 8).map((t, i) => `
+      <li data-i="${i}" draggable="true">
+        <button class="grip" data-grip="${i}" aria-label="Move ${esc(t.title)}: up and down arrow keys" title="Drag to reorder">⠿</button>
+        <span class="dot ${esc(t.pool || "")}" title="${esc((POOLS[t.pool] || [t.manual ? "Added by you" : ""])[0])}"></span>
+        <button class="u-play" data-uplay="${i}" title="Play now"><div class="t1">${esc(t.title)}</div><div class="t2">${esc(t.artist || "")}</div></button>
+        <div class="u-why">${esc(t.why || "")}</div>
+        <div class="u-len">${len(t)}</div>
+        <button class="x" data-urm="${i}" aria-label="Remove ${esc(t.title)} from the queue" title="Remove">✕</button>
+      </li>`).join("") || `<li class="empty"><p class="desc">Nothing queued yet. Press play to start.</p></li>`;
+  }
+  function moveQueued(from, to) {
+    if (to < 0 || to >= S.queue.length || to === from) return;
+    const [t] = S.queue.splice(from, 1);
+    S.queue.splice(to, 0, t);
+    renderQueue(); persist();
+    if (from === 0 || to === 0) prefetchNext();
+  }
+  const upList = $("#upNext");
+  upList.addEventListener("click", (e) => {
+    const b = e.target.closest("button"); if (!b) return;
+    if (b.dataset.urm !== undefined) { S.queue.splice(+b.dataset.urm, 1); renderQueue(); persist(); fill(); }
+    else if (b.dataset.uplay !== undefined) { const [t] = S.queue.splice(+b.dataset.uplay, 1); finish(true); play(t); }
+  });
+  upList.addEventListener("keydown", (e) => {
+    const g = e.target.closest("[data-grip]"); if (!g || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+    e.preventDefault();
+    const i = +g.dataset.grip, to = i + (e.key === "ArrowUp" ? -1 : 1);
+    moveQueued(i, to);
+    const again = upList.querySelector(`[data-grip="${to}"]`); if (again) again.focus();
+  });
+  let dragFrom = null;
+  const clearDrop = () => upList.querySelectorAll(".drop-before,.drop-after,.dragging").forEach((x) => x.classList.remove("drop-before", "drop-after", "dragging"));
+  upList.addEventListener("dragstart", (e) => {
+    const li = e.target.closest("li[data-i]"); if (!li) return;
+    dragFrom = +li.dataset.i; li.classList.add("dragging");
+    e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", li.dataset.i);
+  });
+  upList.addEventListener("dragover", (e) => {
+    const li = e.target.closest("li[data-i]"); if (!li || dragFrom === null) return;
+    e.preventDefault();
+    const after = e.clientY > li.getBoundingClientRect().top + li.offsetHeight / 2;
+    upList.querySelectorAll(".drop-before,.drop-after").forEach((x) => x.classList.remove("drop-before", "drop-after"));
+    li.classList.add(after ? "drop-after" : "drop-before");
+  });
+  upList.addEventListener("drop", (e) => {
+    const li = e.target.closest("li[data-i]"); if (!li || dragFrom === null) return;
+    e.preventDefault();
+    let to = +li.dataset.i + (li.classList.contains("drop-after") ? 1 : 0);
+    if (to > dragFrom) to--;
+    const from = dragFrom; dragFrom = null; clearDrop();
+    moveQueued(from, to);
+  });
+  upList.addEventListener("dragend", () => { dragFrom = null; clearDrop(); });
+
+  // Lyrics: YouTube Music's, timed to the song when it has them that way.
+  const lyricsCache = new Map();
+  let lyr = null; // the song the Lyrics tab is showing: { vid, data, idx, hold }
+  async function loadLyrics() {
+    const t = S.current, body = $("#lyricsBody");
+    if (!t) { lyr = null; body.innerHTML = `<p class="desc">Nothing playing.</p>`; return; }
+    if (lyr && lyr.vid === t.video_id) return syncLyrics(true);
+    const mine = lyr = { vid: t.video_id, data: null, idx: -2, hold: 0 };
+    let d = lyricsCache.get(t.video_id);
+    if (!d) {
+      body.innerHTML = `<p class="desc">Getting the lyrics…</p>`;
+      try { d = await api("lyrics/" + encodeURIComponent(t.video_id)); lyricsCache.set(t.video_id, d); }
+      catch (e) { if (lyr === mine) { body.innerHTML = `<p class="desc">${esc(e.message)}</p>`; lyr = null; } return; }
+      if (lyr !== mine) return; // the song changed meanwhile
+    }
+    mine.data = d;
+    const src = d.source ? `<p class="source">${esc(d.source)}</p>` : ""; // the lyrics provider's credit
+    if (d.kind === "timed") {
+      body.innerHTML = `<div class="lines" id="lyrLines">${d.lines.map((l) => `<p><button data-lt="${+l.t || 0}">${esc(l.text) || "♪"}</button></p>`).join("")}</div>${src}`;
+      syncLyrics(true);
+    } else if (d.kind === "plain") {
+      body.innerHTML = `<p class="plain">${esc(d.text)}</p>${src}`;
+    } else {
+      body.innerHTML = `<p class="desc">${esc(d.reason || "YouTube Music doesn't have lyrics for this song.")}</p>`;
+    }
+  }
+  function syncLyrics(jump = false) {
+    if (!lyr || !lyr.data || lyr.data.kind !== "timed" || !S.current || lyr.vid !== S.current.video_id) return;
+    const box = $("#lyrLines"); if (!box || $("#pane-lyrics").hidden) return;
+    const ms = (audio.currentTime || 0) * 1000 + 250, lines = lyr.data.lines;
+    let i = -1;
+    while (i + 1 < lines.length && lines[i + 1].t <= ms) i++;
+    if (i === lyr.idx && !jump) return;
+    lyr.idx = i;
+    [...box.children].forEach((p, k) => { p.className = k < i ? "past" : k === i ? "now" : ""; });
+    if (!jump && lyr.hold > Date.now()) return; // they scrolled the lyrics themselves: leave them for a moment
+    const cur = box.children[Math.max(0, i)];
+    if (cur) box.scrollTo({ top: Math.max(0, cur.offsetTop - box.clientHeight / 3), behavior: jump || reduced() ? "auto" : "smooth" });
+  }
+  $("#lyricsBody").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-lt]"); if (!b || !S.current) return;
+    audio.currentTime = +b.dataset.lt / 1000;
+    syncLyrics(true);
+  });
+  for (const ev of ["wheel", "touchmove"]) $("#lyricsBody").addEventListener(ev, () => { if (lyr) lyr.hold = Date.now() + 5000; }, { passive: true });
+
+  // Artist: a short version of the artist page, for whoever is playing.
+  const artistCache = new Map(); // artist id -> { at, a }
+  let miniFor = null;
+  async function loadArtistMini() {
+    const t = S.current, box = $("#artistMini"), id = t && t.artist_id;
+    if (!id) { miniFor = null; box.innerHTML = `<p class="desc">${t ? "YouTube Music doesn't say who this artist is." : "Nothing playing."}</p>`; return; }
+    if (miniFor === id) return;
+    miniFor = id;
+    let c = artistCache.get(id);
+    if (!c || Date.now() - c.at > 10 * 60e3) {
+      box.innerHTML = `<p class="desc">Getting ${esc(t.artist || "the artist")}…</p>`;
+      try { c = { at: Date.now(), a: await api("artist/" + encodeURIComponent(id)) }; artistCache.set(id, c); }
+      catch (e) { if (miniFor === id) { box.innerHTML = `<p class="desc">${esc(e.message)}</p>`; miniFor = null; } return; }
+      if (miniFor !== id) return;
+    }
+    renderArtistMini(c.a);
+  }
+  function renderArtistMini(a) {
+    const skip = new Set([S.current && S.current.video_id, ...S.queue.map((q) => q.video_id)]);
+    const unheard = a.tracks.filter((t) => !t.plays && !skip.has(t.video_id));
+    const deep = unheard.filter((t) => t.artist_rank != null && t.artist_rank >= 5);
+    const cuts = (deep.length >= 3 ? deep : unheard).slice(0, 5);
+    S.miniCuts = cuts;
+    const rel = a.releases[0];
+    $("#artistMini").innerHTML = `<div class="mini">
+      <div>
+        <div class="artist-head">${thumbHtml({ thumb: a.thumb, artist: a.name, title: a.name })}
+          <div><h2>${esc(a.name)}</h2><p class="desc">${a.in_library ? "In your library" : "Not in your library"} · ${a.tracks.length} ${a.tracks.length === 1 ? "song" : "songs"} here · ${a.played} played</p></div></div>
+        <p class="label">${deep.length >= 3 ? "Deep cuts you haven't heard" : "Songs you haven't heard"}</p>
+        ${cuts.length ? `<ol class="cuts">${cuts.map((t, i) => `<li><span class="rank">${t.artist_rank != null ? "#" + (t.artist_rank + 1) : "·"}</span><span class="t1">${esc(t.title)}</span><button class="ghost sm" data-mnext="${i}">Play next</button></li>`).join("")}</ol>`
+          : `<p class="desc">You've heard every song of theirs that Deepcut knows about.</p>`}
+      </div>
+      <div class="side">
+        ${rel ? `<a class="release" href="${ytmAlbum(rel)}" target="_blank" rel="noopener">${thumbHtml({ thumb: rel.thumb, artist: rel.title, title: rel.title })}<div><b>New release</b>${esc(rel.title)}<br><small>${esc(rel.kind || "Album")} · ${ago(rel.released)}</small></div></a>` : ""}
+        ${a.related.length ? `<div><p class="label">Related artists</p><div class="chips wrap">${a.related.slice(0, 8).map((r) => `<button data-aopen="${esc(r.id)}">${esc(r.name)}${r.in_library ? " · yours" : ""}</button>`).join("")}</div></div>` : ""}
+        <div class="btns"><button class="ghost" data-mseed>◎ Session around ${esc(a.name)}</button><button class="link go" data-aopen="${esc(a.id)}">Open artist page →</button></div>
+      </div></div>`;
+  }
+  $("#artistMini").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-mnext],[data-mseed]"); if (!b) return;
+    if (b.dataset.mseed !== undefined) return startSeed({ artist_id: miniFor });
+    const t = S.miniCuts[+b.dataset.mnext];
+    if (t) { enqueue(t, true); b.disabled = true; b.textContent = "Playing next"; }
+  });
 
   // ---------------------------------------------------------------- playback
   // Gapless and crossfade: in a song's last ~25 s, `standby` loads the next one, so the change is
@@ -346,6 +526,7 @@
     $("#btnUp").classList.toggle("on", !!t && (t.rating > 0 || !!t.liked));
     $("#btnDown").classList.toggle("on", !!t && t.rating < 0);
     renderRadar(t);
+    refreshBelow();
     if ("mediaSession" in navigator && t) {
       navigator.mediaSession.metadata = new MediaMetadata({
         title: t.title, artist: t.artist || "", album: t.album || "",
@@ -490,6 +671,7 @@
     }
     checkSleep();
     if (Date.now() - lastSave > 15000) { lastSave = Date.now(); persist(); } // remember the position
+    if (lyr) syncLyrics();
     $("#tCur").textContent = fmt(audio.currentTime);
     $("#tDur").textContent = fmt(d);
     if (!seeking && d) { seek.value = (1000 * audio.currentTime) / d; seek.style.setProperty("--p", seek.value / 10 + "%"); }

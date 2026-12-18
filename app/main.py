@@ -948,6 +948,38 @@ async def loudness(sp: Me, vid: str):
     return {"db": await run_in_threadpool(_loudness, sp, vid)}
 
 
+LYRICS_KEEP = 30 * 86400  # lyrics rarely change
+NO_LYRICS_KEEP = 3 * 86400  # but songs without any may get them
+
+
+def _lyrics(sp: Space, vid: str) -> dict:
+    row = sp.db.q("SELECT data, fetched FROM lyrics WHERE video_id=?", (vid,))
+    if row:
+        data = json.loads(row[0]["data"])
+        if time.time() - row[0]["fetched"] < (NO_LYRICS_KEEP if data["kind"] == "none" else LYRICS_KEEP):
+            return data
+    yt = sp.client()
+    if yt is None:
+        return {"kind": "none", "reason": "Connect your YouTube Music account in Settings to see lyrics."}
+    try:
+        data = ytm.fetch_lyrics(yt, vid)
+    except Exception as e:
+        log.info("lyrics for %s: %s", vid, e)
+        if row:  # an old copy beats none
+            return json.loads(row[0]["data"])
+        raise HTTPException(502, "Couldn't get the lyrics from YouTube Music just now.")
+    sp.db.x("INSERT OR REPLACE INTO lyrics(video_id, data, fetched) VALUES(?,?,?)", (vid, json.dumps(data), time.time()))
+    return data
+
+
+@app.get("/api/lyrics/{vid}")
+async def lyrics(sp: Me, vid: str):
+    """The song's lyrics, timed when YouTube Music has them that way (for the Lyrics tab)."""
+    if not re.fullmatch(r"[\w-]{6,20}", vid):
+        raise HTTPException(400, "That isn't a song id.")
+    return await run_in_threadpool(_lyrics, sp, vid)
+
+
 @app.put("/api/artist/{artist_id}/block")
 def block(sp: Me, artist_id: str, body: dict):
     sp.db.x(
@@ -1077,7 +1109,16 @@ async def stream(sp: Me, vid: str, request: Request):
     if config.DEMO:
         from .demo import tone_wav
 
-        return Response(tone_wav(vid), media_type="audio/wav")
+        data = tone_wav(vid)
+        m = re.fullmatch(r"bytes=(\d+)-(\d*)", request.headers.get("range", ""))
+        if not m:
+            return Response(data, media_type="audio/wav", headers={"accept-ranges": "bytes"})
+        start = int(m.group(1))  # answer ranges too, so the demo can seek like the real thing
+        end = min(int(m.group(2) or len(data) - 1), len(data) - 1)
+        if start > end:
+            return Response(status_code=416, headers={"content-range": f"bytes */{len(data)}"})
+        return Response(data[start:end + 1], status_code=206, media_type="audio/wav",
+                        headers={"accept-ranges": "bytes", "content-range": f"bytes {start}-{end}/{len(data)}"})
 
     private = _is_upload(sp, vid)
     for attempt in (1, 2):

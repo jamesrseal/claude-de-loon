@@ -168,7 +168,21 @@ class FakeYTMusic:
         src = next((aid for aid, s in self.catalog.items() if any(x["videoId"] == videoId for x in s)), None)
         pool = [s for aid in [src] + self.related.get(src, []) if aid for s in self.catalog[aid][:10]]
         tracks = self.r.sample(pool, min(limit, len(pool)))
-        return {"tracks": [{**t, "length": f"{t['duration_seconds'] // 60}:{t['duration_seconds'] % 60:02d}", "thumbnail": []} for t in tracks]}
+        # most demo songs have lyrics; every fifth has none, so that case can be tried too
+        lyrics = f"MPLYdemo{videoId}" if videoId and sum(map(ord, videoId)) % 5 else None
+        return {"tracks": [{**t, "length": f"{t['duration_seconds'] // 60}:{t['duration_seconds'] % 60:02d}", "thumbnail": []} for t in tracks],
+                "lyrics": lyrics}
+
+    def get_lyrics(self, browseId, timestamps=False):
+        """Made-up lines, one every 3 seconds of the 30-second demo chime (plain on request)."""
+        from types import SimpleNamespace
+
+        r = random.Random(browseId)
+        lines = [" ".join(r.sample(WORDS, 4)).capitalize() for _ in range(10)]
+        if not timestamps:
+            return {"lyrics": "\n".join(lines), "source": "Source: Demo", "hasTimestamps": False}
+        return {"lyrics": [SimpleNamespace(text=t, start_time=i * 3000, end_time=i * 3000 + 2900, id=i + 1) for i, t in enumerate(lines)],
+                "source": "Source: Demo", "hasTimestamps": True}
 
     # playlists: kept in memory, enough to try Save to playlist
     playlists = None

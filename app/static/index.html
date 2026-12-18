@@ -86,6 +86,24 @@
         <button class="ghost" id="btnSeed">◎ Session around this</button>
         <button class="ghost" id="btnBlock">⊘ Less of this artist</button>
       </div>
+      <!-- wide screens: what's next, the lyrics and the artist, in the space below the player -->
+      <section class="below" id="below" aria-label="More about this song">
+        <div class="ptabs" role="tablist" aria-label="Below the player">
+          <button role="tab" id="ptab-up" aria-controls="pane-up" aria-selected="true" data-pane="up">Up next</button>
+          <button role="tab" id="ptab-lyrics" aria-controls="pane-lyrics" aria-selected="false" data-pane="lyrics" tabindex="-1">Lyrics</button>
+          <button role="tab" id="ptab-artist" aria-controls="pane-artist" aria-selected="false" data-pane="artist" tabindex="-1">Artist</button>
+        </div>
+        <div class="pane" id="pane-up" role="tabpanel" aria-labelledby="ptab-up">
+          <ol class="upnext" id="upNext"></ol>
+          <div class="pane-foot"><span>Click a song to play it now · drag ⠿ to reorder</span><button class="link" data-go="queue">Open the full queue →</button></div>
+        </div>
+        <div class="pane" id="pane-lyrics" role="tabpanel" aria-labelledby="ptab-lyrics" hidden>
+          <div class="lyrics" id="lyricsBody"></div>
+        </div>
+        <div class="pane" id="pane-artist" role="tabpanel" aria-labelledby="ptab-artist" hidden>
+          <div id="artistMini"></div>
+        </div>
+      </section>
     </section>
 
     <!-- QUEUE -->

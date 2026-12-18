@@ -209,6 +209,26 @@ def friendly_error(e: Exception) -> str:
     return AUTH_EXPIRED if is_signed_out(e) else str(e)
 
 
+def fetch_lyrics(yt, vid: str) -> dict:
+    """A song's lyrics from YouTube Music: {"kind": "timed", "lines": [{"t": ms, "text"}]},
+    {"kind": "plain", "text"} or {"kind": "none"}, with "source" (e.g. "Source: LyricFind")."""
+    browse_id = (yt.get_watch_playlist(videoId=vid, limit=1) or {}).get("lyrics")
+    if not browse_id:
+        return {"kind": "none"}
+    try:
+        got = yt.get_lyrics(browse_id, timestamps=True)
+    except Exception:
+        log.info("timed lyrics failed for %s, trying plain ones", vid, exc_info=True)
+        got = yt.get_lyrics(browse_id)
+    if not got or not got.get("lyrics"):
+        return {"kind": "none"}
+    source = got.get("source") or None
+    if got.get("hasTimestamps"):
+        lines = [{"t": int(getattr(l, "start_time", 0)), "text": getattr(l, "text", "")} for l in got["lyrics"]]
+        return {"kind": "timed", "lines": lines, "source": source}
+    return {"kind": "plain", "text": str(got["lyrics"]), "source": source}
+
+
 # ---------------------------------------------------------------------------
 # sync
 # ---------------------------------------------------------------------------

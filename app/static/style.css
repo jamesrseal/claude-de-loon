@@ -264,6 +264,60 @@ details summary { cursor: pointer; color: var(--amber2); }
   #view-now.active { display: grid; grid-template-columns: 420px 1fr; gap: 0 40px; align-items: start; }
   #view-now .art-wrap { grid-row: span 6; }
 }
+
+/* below the player (wide screens): Up next, Lyrics, Artist */
+.below { display: none; }
+@media (min-width: 900px) {
+  #view-now .below { display: block; grid-column: 1 / -1; margin-top: 36px; border-top: 1px solid var(--line); padding-top: 16px; }
+}
+.ptabs { display: flex; gap: 8px; }
+.ptabs button { border: 1px solid var(--line); border-radius: 99px; padding: 7px 16px; font-size: 14px; color: var(--ink2); }
+.ptabs button[aria-selected=true] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+.pane { margin-top: 14px; min-height: 360px; }
+.pane-foot { display: flex; justify-content: space-between; gap: 12px; padding-top: 14px; font-size: 13px; color: var(--ink2); }
+.pane-foot .link, .mini .link.go { color: var(--amber2); text-decoration: none; font-size: 13px; }
+.pane .label { font-size: 12px; letter-spacing: .4px; text-transform: uppercase; color: var(--ink2); margin: 0 0 6px; }
+.upnext { list-style: none; margin: 0; padding: 0; }
+.upnext li { display: grid; grid-template-columns: 32px 12px minmax(0, 1fr) minmax(0, 1fr) 48px 40px; align-items: center; gap: 0 10px;
+  min-height: 56px; border-bottom: 1px solid var(--bg3); border-radius: 8px; }
+.upnext li:hover, .upnext li:focus-within { background: var(--bg2); }
+.upnext li.dragging { opacity: .4; }
+.upnext li.drop-before { box-shadow: inset 0 2px 0 var(--amber); }
+.upnext li.drop-after { box-shadow: inset 0 -2px 0 var(--amber); }
+.upnext .grip { color: var(--ink3); cursor: grab; width: 32px; height: 40px; display: grid; place-items: center; font-size: 18px; }
+.upnext .grip:focus-visible { color: var(--amber2); }
+.upnext .dot { margin: 0; width: 8px; height: 8px; }
+.upnext .u-play { text-align: left; min-width: 0; padding: 8px 0; }
+.upnext .u-play .t1, .upnext .u-play .t2 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.upnext .u-play .t2 { font-size: 13px; color: var(--ink2); }
+.upnext .u-why { font-size: 12px; letter-spacing: .4px; text-transform: uppercase; color: var(--ink2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.upnext .u-len { font-size: 13px; color: var(--ink2); text-align: right; font-variant-numeric: tabular-nums; }
+.upnext .x { width: 40px; height: 40px; border-radius: 50%; color: var(--ink2); opacity: 0; }
+.upnext li:hover .x, .upnext .x:focus-visible { opacity: 1; }
+@media (hover: none) { .upnext .x { opacity: 1; } }
+.lyrics .source { margin: 10px 0 0; font-size: 12px; color: var(--ink3); }
+.lyrics .lines { position: relative; max-height: 420px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; padding: 24px 0 200px;
+  mask-image: linear-gradient(transparent, #000 48px, #000 calc(100% - 64px), transparent); }
+.lyrics .plain { scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.lyrics .lines p { margin: 0; padding: 5px 0; font: 22px/1.35 var(--serif); color: var(--ink2); transition: color .3s; }
+.lyrics .lines button { all: unset; cursor: pointer; display: block; }
+.lyrics .lines p.past { color: #7d7364; }
+.lyrics .lines p.now { color: var(--amber2); font-weight: 600; }
+.lyrics .plain { white-space: pre-line; font: 19px/1.6 var(--serif); color: var(--ink); max-height: 420px; overflow-y: auto; margin: 0; }
+.mini { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 40px; align-items: start; margin-top: 4px; }
+.mini .artist-head { margin-bottom: 18px; }
+.mini .cuts { list-style: none; margin: 0; padding: 0; }
+.mini .cuts li { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; align-items: center; gap: 10px; min-height: 50px; border-bottom: 1px solid var(--bg3); }
+.mini .cuts .rank { font-size: 13px; color: var(--ink2); font-variant-numeric: tabular-nums; }
+.mini .side { display: grid; gap: 22px; }
+.mini .release { border: 1px solid var(--line); border-radius: 14px; padding: 12px; background: var(--bg2); display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 14px; align-items: center; color: inherit; text-decoration: none; }
+.mini .release .th { width: 64px; height: 64px; border-radius: 8px; background: var(--bg3) center/cover; display: grid; place-items: center;
+  font: italic 600 24px var(--serif); color: #0008; }
+.mini .cuts .t1 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.upnext li.empty { display: block; border: 0; }
+.upnext li.empty:hover { background: none; }
+.mini .release b { display: block; font-size: 12px; letter-spacing: .4px; text-transform: uppercase; color: var(--amber); font-weight: 500; }
+.mini .release small { color: var(--ink2); font-size: 13px; }
 #cookieBox { margin-top: 12px; }
 #cookieState { color: var(--ink3); font-size: 13px; }
 #cookieState.bad { color: #ff8a7a; }
