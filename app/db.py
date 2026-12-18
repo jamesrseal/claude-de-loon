@@ -57,7 +57,9 @@ CREATE TABLE IF NOT EXISTS plays(
   ts REAL NOT NULL,
   listened REAL, duration REAL,
   skipped INTEGER NOT NULL DEFAULT 0,
-  imported INTEGER NOT NULL DEFAULT 0      -- 1 = approximated from YT Music history
+  imported INTEGER NOT NULL DEFAULT 0,     -- 1 = approximated from YT Music history
+  pool TEXT,                               -- where the song came from: a pool, 'manual' or 'blend' (NULL = before this was kept)
+  profile TEXT                             -- the tuning that picked it, e.g. 'Deep Cuts'
 );
 CREATE INDEX IF NOT EXISTS plays_vid ON plays(video_id);
 CREATE INDEX IF NOT EXISTS plays_ts ON plays(ts);
@@ -92,6 +94,10 @@ class DB:
                          ("release_id", "TEXT"), ("release_pos", "INTEGER"), ("released", "REAL")):
             if col not in cols:
                 self.conn.execute(f"ALTER TABLE tracks ADD COLUMN {col} {typ}")
+        plays = {r["name"] for r in self.conn.execute("PRAGMA table_info(plays)")}
+        for col in ("pool", "profile"):
+            if col not in plays:
+                self.conn.execute(f"ALTER TABLE plays ADD COLUMN {col} TEXT")
         if "releases_checked" not in {r["name"] for r in self.conn.execute("PRAGMA table_info(artists)")}:
             self.conn.execute("ALTER TABLE artists ADD COLUMN releases_checked REAL")
         self.conn.execute("CREATE INDEX IF NOT EXISTS tracks_release ON tracks(release_id)")
@@ -155,10 +161,11 @@ class DB:
         r = self.q("SELECT * FROM tracks WHERE video_id=?", (vid,))
         return track_dict(r[0]) if r else None
 
-    def record_play(self, vid: str, listened: float, duration: float, skipped: bool, ts: float | None = None):
+    def record_play(self, vid: str, listened: float, duration: float, skipped: bool, ts: float | None = None,
+                    pool: str | None = None, profile: str | None = None):
         self.x(
-            "INSERT INTO plays(video_id,ts,listened,duration,skipped) VALUES(?,?,?,?,?)",
-            (vid, ts or time.time(), listened, duration, 1 if skipped else 0),
+            "INSERT INTO plays(video_id,ts,listened,duration,skipped,pool,profile) VALUES(?,?,?,?,?,?,?)",
+            (vid, ts or time.time(), listened, duration, 1 if skipped else 0, pool, profile),
         )
 
 

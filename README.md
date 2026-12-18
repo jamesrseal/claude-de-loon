@@ -56,6 +56,18 @@ A code holds only the sliders and toggles: nothing about your library, your list
 
 Your YT Music history is imported on each sync as a rough "last played" for songs Deepcut hasn't played itself. YT Music only reports *Today / This week / March 2026*, so Deepcut's own play log takes over from there.
 
+### Your stats, and suggestions
+**Settings → Your listening → See all your stats** shows the last 7 days, 30 days, 90 days, year or all time:
+
+- Plays, listening time, how often you skipped, and how many songs and artists you heard for the first time.
+- **Where your songs came from**: each pool's plays and skip rate. For the pools outside your library, how many of the songs you heard you went on to keep (liked or saved). That's how you tell whether the discovery is working.
+- **Your tunings**: plays and skip rate for each tuning, so you can compare one before and after a change. A tuning you've tweaked without saving shows as *(tweaked)*.
+- Top artists (tap one for their page) and top songs.
+
+Every play remembers the pool its song came from and the tuning that picked it. Plays from before this feature are sorted into pools by where each song came from.
+
+**Suggestions** appear at the top of the **Tune** tab when your last 30 days point to a change for the tuning you're on. For example, *You skipped 65% of the songs from New artists this month… Move 10 points of the mix to Your library*. They cover the mix, deep cuts, adventure, artist fatigue and new releases, and only appear once there's enough listening to go on. **Apply** tries it at once, as an unsaved tweak (**Save as…** keeps it). **Dismiss** hides it for a month.
+
 ### Player controls
 - **Volume and mute** sit under the play button and are remembered between visits. iPhones and iPads don't let web pages set the volume, so there you use the hardware buttons and the slider is hidden.
 - **Keyboard shortcuts** (on a computer): **Space** play/pause, **J** next song, **K** previous song, **H / L** jump 10 seconds back / ahead, **M** mute. They're ignored while you're typing in search.
@@ -67,6 +79,8 @@ Your YT Music history is imported on each sync as a rough "last played" for song
 - **Continue on another device**: your queue and position are saved on the server as you listen. Open Deepcut on another device and it picks up where you left off. Reloading the page also resumes from the same spot.
 - **Cast**: a cast button appears next to ⋮ when your browser finds a Chromecast (Chrome) or an AirPlay device (Safari). On iPhone you can also use AirPlay from Control Center. While casting, songs change without crossfades. Cast devices get a key that unlocks your audio and nothing else. Open the app by IP address rather than by the server's name, because a speaker may not know that name.
 - **If songs stop playing** (usually after YouTube changes something), a banner asks you to update the container. After three failures in a row Deepcut stops, rather than skipping through your whole queue.
+- **Artist pages**: tap the artist's name on the Now Playing screen, an artist in search, or one of your top artists in Stats. You see all their songs Deepcut knows, most popular first so the deep cuts are at the bottom, with your plays of each and **Play next**. The page also shows their new releases and related artists, plus **Session around** them, a link to YouTube Music and **Less of this artist** (or **Unblock**). The first visit to an artist Deepcut hasn't explored fetches their catalogue, which takes a few seconds.
+- **Keep playing through tunnels** (Settings → Playback, on by default): while a song plays, the next two are downloaded in full, so they play even if your signal drops. It uses a little more data when you skip songs it already downloaded. It's off while casting, and when Chrome finds a Chromecast, because a speaker can't play a copy that's on your phone.
 - **Finds** (Settings): songs from outside your library (artist catalogues, related artists, radio, new releases) that Deepcut played you and you went on to like or save, with **Save all to a playlist**.
 - In the Queue tab's search, a song result has three actions. Tap the song itself to start a session around it. **Play next** puts it at the top of the queue. **Add to queue** puts it after the other songs you've added, ahead of Deepcut's own picks. Songs you add stay when you Reshuffle or apply a new profile.
 
@@ -119,6 +133,10 @@ One server can serve several people. Accounts work like [audiobookshelf](https:/
 To add someone, go to **Settings → Accounts → Add an account**. A password is suggested for you, and their sign-in details are copied, ready to send. They sign in, then connect **their own** YouTube Music account in Settings. Everything is per person: their library, plays, thumbs, tunings, settings, new releases and the queue they're playing. Nobody sees anyone else's.
 
 What people share: the server itself, its internet connection, and facts about songs that aren't personal, such as YouTube's AI label and loudness. Those are looked up once for everyone.
+
+**Blend** mixes your picks with songs from someone else's library on the same server. Press **⇄ Blend…** on the Queue tab and pick a person. The queue then alternates between your own picks and theirs: their most-played and liked songs, songs you haven't heard, and songs you both have (marked *In both your libraries*). Your own thumbs-down songs and blocked artists still never play. Press ✕ on the banner to end it.
+
+Nobody can blend with you until you switch on **Settings → Blend → Let others on this server blend with my library**. It's off by default. They hear songs you saved or liked, never your uploads, history or thumbs, and they can't browse your library. Songs from a blend that you go on to like show up in your Finds.
 
 **Disabling** an account signs it out everywhere and keeps its data. **Deleting** an account removes its data from the server for good. It doesn't touch the person's YouTube Music account. Changing or resetting a password signs that account out on every other device.
 
@@ -211,7 +229,7 @@ The **New** tab lists albums, EPs and singles that came out within the new-relea
 - **From your artists**: every artist in your library, which includes the artists of songs you've liked. Each sync looks at the albums and singles on their artist pages, checking each artist every 3 days.
 - **Suggested by YouTube Music**: YouTube Music's own **New releases** shelf from the Home page, which is personalised to your account. Releases on it by your artists go in the first list.
 
-Each release has **Play**, **Queue** and **✕** (hide it; its songs also stop counting as new). Tap a release to see its songs, and tap a song to play it next. **Shuffle them all** switches to the **New Releases** profile and starts playing. A badge on the tab counts releases by your artists found since you last looked.
+Each release has **Play**, **Queue** and **✕** (hide it; its songs also stop counting as new). Tap a release to see its songs, and tap a song to play it next. **Shuffle them all** switches to the **New Releases** profile and starts playing. When there are releases by your artists you haven't seen yet, the tab's star turns solid, and a badge counts them. Both clear when you open the tab.
 
 New songs also turn up in your everyday queues: the **New release** weight lifts them in every profile.
 
@@ -233,6 +251,8 @@ app/
   spaces.py    each account's own database, YouTube Music client and syncer
   share.py     share codes for tunings
   engine.py    pools, scoring, sampling, explanations, presets
+  insights.py  the Stats page, and tuning suggestions drawn from it
+  blend.py     Blend: mixing in songs from a friend's library
   ailabels.py  YouTube's AI label: lazy per-song check before queueing
   ytm.py       ytmusicapi sync: library, likes, history, artist catalogues, related artists, radio
   stream.py    yt-dlp resolver (m4a first so iOS lock-screen playback works)
@@ -244,7 +264,7 @@ tests/         engine, API and account tests (run: pytest)
 
 ## Caveats
 - ytmusicapi and yt-dlp are both unofficial. Playing audio this way is meant for personal use and isn't sanctioned by YouTube. Expect occasional breakage after YouTube changes, which the weekly image rebuild usually fixes.
-- It's built for hosting yourself and the people you know. Each person connects their own YouTube Music account; nothing here lets one account's library be used by someone else, and it shouldn't be run as a public service.
+- It's built for hosting yourself and the people you know. Each person connects their own YouTube Music account. One account's library is only used by someone else through Blend, which each person has to switch on for themselves. It shouldn't be run as a public service.
 - The googlevideo audio URLs only work from the IP that requested them, so all audio is proxied through your server.
 - The first track after opening the app takes ~8 seconds to start: yt-dlp needs a few seconds to resolve it, and YouTube's audio URLs only become valid a few seconds after they're issued. The player resolves the next track while the current one plays, so skips and track changes are near-instant after that. While a song loads, a ring spins around the play button and a short note under the seek bar says what's happening.
 

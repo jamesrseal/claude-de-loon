@@ -35,4 +35,6 @@ DEFAULT_SETTINGS = {
     "normalize_volume": True,  # turn loud songs down to YouTube's loudness target
     "crossfade": 0,  # seconds of overlap between songs; 0 = gapless
     "release_days": 60,  # how long an album or single counts as a new release
+    "blend_ok": False,  # others on this server may mix your library into their queue (Blend)
+    "buffer_ahead": True,  # download the next songs while one plays, so a lost signal doesn't stop the music
 }

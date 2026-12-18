@@ -26,7 +26,7 @@ from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
-from . import ailabels, config, cookies, share
+from . import ailabels, blend, config, cookies, insights, share
 from . import ytm
 from .accounts import ROLES, AccountError, Accounts, public
 from .db import track_dict
@@ -579,18 +579,41 @@ class QueueIn(BaseModel):
     exclude: list[str] = []
     recent_artists: list[str] = []
     seed: dict | None = None
+    blend: int | None = None  # another account's id: mix in songs from their library
+
+
+def _blend_friend(sp: Space, uid: int) -> tuple[dict, Space]:
+    """The account you want to blend with, if they've allowed it."""
+    u = accounts.get(uid)
+    if not u or u["disabled"] or uid == sp.uid:
+        raise HTTPException(404, "No such account to blend with.")
+    fsp = spaces.get(u)
+    if not fsp.settings()["blend_ok"]:
+        raise HTTPException(403, f"{u['username']} hasn't switched on Blend.")
+    return u, fsp
 
 
 @app.post("/api/queue")
 async def queue(sp: Me, body: QueueIn):
     st = sp.settings()
     hide_ai, fresh_days = bool(st["hide_ai"]), float(st["release_days"])
+    n = min(body.n, 100)
+    friend = _blend_friend(sp, body.blend) if body.blend else None
 
     def build():
-        return sp.engine.build_queue(
-            body.profile, min(body.n, 100), exclude=set(body.exclude), recent_artists=body.recent_artists or None,
-            seed=body.seed, hide_ai=hide_ai, fresh_days=fresh_days,
+        mine = sp.engine.build_queue(
+            body.profile, n, exclude=set(body.exclude), recent_artists=body.recent_artists or None,
+            seed=None if friend else body.seed, hide_ai=hide_ai, fresh_days=fresh_days,
         )
+        if not friend or not n:
+            return mine
+        p = normalize_profile(body.profile)
+        theirs = blend.friend_picks(
+            sp.db, friend[1].db, friend[0]["username"], n, exclude=set(body.exclude) | {t["video_id"] for t in mine},
+            hide_ai=hide_ai, temperature=p["temperature"], cooldown_hours=p["cooldown_hours"],
+        )
+        blend.remember(sp.db, theirs)
+        return blend.merge(mine, theirs, n, int(p["artist_spacing"]))
 
     q = await run_in_threadpool(build)
     if hide_ai:
@@ -656,6 +679,8 @@ class EventIn(BaseModel):
     listened: float
     duration: float
     skipped: bool
+    pool: str | None = Field(None, max_length=20)  # where it came from: a pool, 'manual' or 'blend'
+    profile: str | None = Field(None, max_length=80)  # the tuning that picked it
 
 
 def _report_history(sp: Space, vid: str):
@@ -670,7 +695,7 @@ def _report_history(sp: Space, vid: str):
 def event(sp: Me, body: EventIn):
     if body.listened < 3:  # a mis-tap, not a judgement
         return {"ok": True, "ignored": True}
-    sp.db.record_play(body.video_id, body.listened, body.duration, body.skipped)
+    sp.db.record_play(body.video_id, body.listened, body.duration, body.skipped, pool=body.pool or None, profile=body.profile or None)
     if not body.skipped and sp.settings()["report_history"] and sp.client() is not None:
         threading.Thread(target=_report_history, args=(sp, body.video_id), daemon=True).start()
     return {"ok": True}
@@ -829,7 +854,7 @@ def finds(sp: Me):
         """SELECT t.video_id, t.title, t.artist, t.album, t.duration, t.thumb, t.source, t.liked, t.in_library,
                   MIN(p.ts) first_played, COUNT(p.id) plays
            FROM tracks t JOIN plays p ON p.video_id=t.video_id AND p.imported=0
-           WHERE t.source IN ('artist','related','radio','release') AND t.upload=0
+           WHERE t.source IN ('artist','related','radio','release','blend') AND t.upload=0
              AND (t.liked=1 OR t.in_library=1 OR t.rating=1)
            GROUP BY t.video_id ORDER BY first_played DESC LIMIT 300"""
     )
@@ -938,6 +963,93 @@ def stats(sp: Me):
         "blocked": [dict(r) for r in blocked],
         "plays_30d": db.q("SELECT COUNT(*) n FROM plays WHERE ts>? AND imported=0", (now - 30 * 86400,))[0]["n"],
     }
+
+
+@app.get("/api/insights")
+def insights_get(sp: Me, days: float = 30):
+    """The Stats page."""
+    return insights.stats(sp.db, max(0.0, min(days, 3650)))
+
+
+class SuggestIn(BaseModel):
+    profile: dict
+
+
+@app.post("/api/suggestions")
+def suggestions(sp: Me, body: SuggestIn):
+    """Tuning changes your last month of listening points to, for the tuning you're using."""
+    return {"suggestions": insights.suggestions(sp.db, body.profile)}
+
+
+@app.post("/api/suggestions/{sid}/dismiss")
+def suggestion_dismiss(sp: Me, sid: str):
+    insights.dismiss(sp.db, sid[:60])
+    return {"ok": True}
+
+
+@app.get("/api/artist/{artist_id}")
+async def artist_page(sp: Me, artist_id: str):
+    """An artist's songs (most popular first, so the deep cuts are at the bottom), their new
+    releases and related artists. Their catalogue is fetched from YouTube Music the first time."""
+    db = sp.db
+    row = db.q("SELECT * FROM artists WHERE id=?", (artist_id,))
+    yt = sp.client()
+    if yt is not None and not artist_id.startswith(ytm.NAME_PREFIX) and not (row and row[0]["fetched"]):
+        depth = int(sp.settings()["catalog_depth"])
+        try:
+            await run_in_threadpool(sp.syncer._fetch_artist, yt, artist_id, depth, None, bool(row and row[0]["in_library"]))
+        except Exception as e:
+            log.info("artist page %s: couldn't fetch from YouTube Music: %s", artist_id, e)
+        row = db.q("SELECT * FROM artists WHERE id=?", (artist_id,))
+    tracks = db.q(
+        f"""SELECT t.*, COUNT(p.id) plays, SUM(p.skipped) skips, MAX(p.ts) last_played
+            FROM tracks t LEFT JOIN plays p ON p.video_id=t.video_id
+            WHERE t.artist_id=? AND t.rating>=0 {"AND COALESCE(t.ai,0)=0" if sp.settings()["hide_ai"] else ""}
+            GROUP BY t.video_id
+            ORDER BY t.artist_rank IS NULL, t.artist_rank, t.in_library DESC, t.title""",
+        (artist_id,),
+    )
+    if not row and not tracks:
+        raise HTTPException(404, "Unknown artist")
+    a = dict(row[0]) if row else {"id": artist_id, "name": tracks[0]["artist"], "in_library": 0, "thumb": None,
+                                    "related": "[]", "blocked": 0}
+    rel_ids = json.loads(a.get("related") or "[]")
+    names = {r["id"]: dict(r) for r in db.q(
+        f"SELECT id, name, thumb, in_library, blocked FROM artists WHERE id IN ({','.join('?' * len(rel_ids))})", rel_ids
+    )} if rel_ids else {}
+    since = time.time() - float(sp.settings()["release_days"]) * 86400
+    releases = db.q("SELECT id, title, kind, year, thumb, released FROM releases WHERE artist_id=? AND hidden=0 AND released>=? ORDER BY released DESC",
+                    (artist_id, since))
+    out_tracks = []
+    for t in tracks:
+        d = track_dict(t)
+        for k in ("plays", "skips", "last_played"):
+            d[k] = t[k] or 0
+        out_tracks.append(d)
+    return {
+        "id": artist_id, "name": a.get("name") or "Unknown artist", "thumb": a.get("thumb"),
+        "in_library": bool(a.get("in_library")), "blocked": bool(a.get("blocked")),
+        "on_ytm": not artist_id.startswith(ytm.NAME_PREFIX),
+        "tracks": out_tracks,
+        "played": sum(1 for t in out_tracks if t["plays"]),
+        "related": [names[i] for i in rel_ids if i in names and names[i]["name"] and not names[i]["blocked"]][:12],
+        "releases": [dict(r) for r in releases],
+    }
+
+
+@app.get("/api/blend/people")
+def blend_people(sp: Me):
+    """Everyone on this server who has switched on Blend (you can mix their library into yours)."""
+    out = []
+    for u in accounts.all():
+        if u["id"] == sp.uid or u["disabled"]:
+            continue
+        try:
+            if spaces.get(u).settings()["blend_ok"]:
+                out.append({"id": u["id"], "username": u["username"]})
+        except Exception:
+            log.warning("blend: couldn't read %s's settings", u["username"], exc_info=True)
+    return {"people": out, "me_ok": bool(sp.settings()["blend_ok"])}
 
 
 # ---------------------------------------------------------------------------

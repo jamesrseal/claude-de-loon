@@ -302,7 +302,13 @@ class Syncer:
     # -- stage 2: artist catalogs + related artists ------------------------------
     def _fetch_artist(self, yt, artist_id: str, depth: int, via: str | None, in_library: bool):
         a = yt.get_artist(artist_id)
-        related = [r["browseId"] for r in (a.get("related") or {}).get("results", []) if r.get("browseId")]
+        rel = [r for r in (a.get("related") or {}).get("results", []) if r.get("browseId")]
+        related = [r["browseId"] for r in rel]
+        # their names, for the artist page (known artists keep the name they have)
+        self.db.many(
+            "INSERT INTO artists(id,name,thumb) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET name=COALESCE(artists.name, excluded.name)",
+            [(r["browseId"], r.get("title"), ((r.get("thumbnails") or [{}])[-1]).get("url")) for r in rel if r.get("title")],
+        )
         if in_library:  # the same page lists their albums and singles
             self.record_releases(artist_id, a)
         thumbs = a.get("thumbnails") or []

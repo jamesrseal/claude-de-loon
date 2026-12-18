@@ -40,7 +40,7 @@
   // ---------------------------------------------------------------- state
   const S = {
     profiles: [], profile: null, active: null,
-    queue: [], history: [], current: null, seed: null,
+    queue: [], history: [], current: null, seed: null, blend: null, // blend: {id, name} of the friend you're blending with
     started: 0, dirty: false, loadingQueue: false,
     settings: { normalize_volume: true, crossfade: 0 }, streamKey: "", sleep: null, errStreak: 0, resumeAt: 0,
   };
@@ -55,7 +55,7 @@
   let pushT;
   function persist() {
     const sess = {
-      queue: S.queue, history: S.history.slice(-50), current: S.current, seed: S.seed,
+      queue: S.queue, history: S.history.slice(-50), current: S.current, seed: S.seed, blend: S.blend,
       position: S.current && audio._vid === S.current.video_id ? audio.currentTime || 0 : S.resumeAt || 0,
       updated: Date.now() / 1000, device,
     };
@@ -105,7 +105,11 @@
   };
 
   // ---------------------------------------------------------------- navigation
-  function go(name) {
+  // Stats and artist pages sit outside the tabs; "‹ Back" returns to wherever you came from.
+  const backTo = [];
+  const here = () => { const v = document.querySelector(".view.active"); const n = v ? v.id.slice(5) : "now"; return n === "artist" ? "artist:" + S.artistId : n; };
+  function go(name, { push = false } = {}) {
+    if (push) { const h = here(); if (h !== name) backTo.push(h); }
     document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.id === "view-" + name));
     document.querySelectorAll(".tabs button").forEach((b) => b.classList.toggle("on", b.dataset.go === name));
     if (name === "settings") refreshSettings();
@@ -113,7 +117,17 @@
     if (name === "new") loadReleases(true);
     window.scrollTo(0, 0);
   }
-  document.querySelectorAll("[data-go]").forEach((b) => b.addEventListener("click", () => go(b.dataset.go)));
+  document.querySelectorAll("[data-go]").forEach((b) => b.addEventListener("click", () => { backTo.length = 0; go(b.dataset.go); }));
+  document.querySelectorAll("[data-back]").forEach((b) => b.addEventListener("click", () => {
+    const v = backTo.pop() || "now";
+    if (v.startsWith("artist:")) openArtist(v.slice(7), { push: false }); else go(v);
+  }));
+  // Anything with data-aopen="<artist id>" opens that artist's page.
+  document.addEventListener("click", (e) => {
+    const a = e.target.closest("[data-aopen]"); if (!a) return;
+    e.preventDefault(); if (sheet.open) sheet.close();
+    openArtist(a.dataset.aopen);
+  });
 
   // ---------------------------------------------------------------- queue
   function recentArtists() {
@@ -126,11 +140,21 @@
     try {
       if (replace) S.queue = S.queue.filter((t) => t.manual); // songs you added stay put
       const exclude = [...S.queue, ...S.history.slice(-100), S.current].filter(Boolean).map((t) => t.video_id);
-      const r = await api("queue", { profile: S.profile, n: 15, exclude, recent_artists: recentArtists(), seed: S.seed });
+      const r = await api("queue", { profile: S.profile, n: 15, exclude, recent_artists: recentArtists(),
+        seed: S.blend ? null : S.seed, blend: S.blend ? S.blend.id : null });
+      // remember which tuning picked each song, for the Stats page
+      const tuning = S.blend ? `Blend with ${S.blend.name}` : S.seed ? "Session around a song or artist" : S.profile.name + (S.dirty ? " (tweaked)" : "");
+      r.queue.forEach((t) => { t.tuning = tuning; });
       S.queue.push(...r.queue);
       if (!r.queue.length && !S.queue.length) toast(S.seed ? "Nothing left near this seed — try ending the session" : "Nothing to play yet — run a sync in Settings");
       renderQueue(); persist();
-    } catch (e) { toast("Queue: " + e.message); }
+    } catch (e) {
+      if (S.blend && /blend/i.test(e.message)) { // they switched Blend off: carry on without it
+        toast(e.message + " The blend has ended."); S.blend = null; renderQueue();
+        setTimeout(() => fill(min, true), 0); return;
+      }
+      toast("Queue: " + e.message);
+    }
     finally { S.loadingQueue = false; }
   }
 
@@ -143,8 +167,11 @@
     $("#history").innerHTML = S.history.slice(-15).reverse().map((t) => `
       <li>${thumbHtml(t)}<div class="tt"><div class="t1">${esc(t.title)}</div>${sub(t)}</div><span></span></li>`).join("");
     const sb = $("#seedBanner");
-    sb.classList.toggle("hidden", !S.seed);
+    sb.classList.toggle("hidden", !S.seed || !!S.blend);
     if (S.seed) sb.querySelector("span").textContent = "Session around " + (S.seed.label || "seed");
+    const bb = $("#blendBanner");
+    bb.classList.toggle("hidden", !S.blend);
+    if (S.blend) bb.querySelector("span").textContent = `Blend with ${S.blend.name}: your picks and songs from their library, in turn`;
   }
   $("#queue").addEventListener("click", (e) => {
     const rm = e.target.closest("[data-rm]");
@@ -161,6 +188,33 @@
   const volWorks = (() => { const a = document.createElement("audio"); a.volume = 0.5; return a.volume === 0.5; })();
   const streamUrl = (vid) => "api/stream/" + encodeURIComponent(vid) + (S.streamKey ? "?k=" + S.streamKey : "");
   const canReuse = (t) => volWorks && !S.casting && standby._vid === t.video_id && !!standby.getAttribute("src");
+  // Tunnels and dead spots: while a song plays, the next two are downloaded in full, so they play
+  // from this device even if the signal drops. Not while casting (a speaker can't reach this
+  // device's copy) or when Chromecast devices are around (Chrome can't cast a downloaded copy).
+  const blobs = new Map(); // video_id -> { url } once downloaded, {} while downloading, { failed } if it didn't work
+  let bufT, bufBusy = false;
+  const useBlobs = () => S.settings.buffer_ahead !== false && !S.casting && !(audio.remote && castSeen.size);
+  function srcFor(t) { const b = blobs.get(t.video_id); return useBlobs() && b && b.url ? b.url : streamUrl(t.video_id); }
+  function dropBuffers(keep = new Set()) {
+    for (const [vid, b] of blobs) if (!keep.has(vid)) { if (b.url) URL.revokeObjectURL(b.url); blobs.delete(vid); }
+  }
+  async function bufferAhead() {
+    if (!useBlobs() || bufBusy) return;
+    const want = S.queue.slice(0, 2).map((t) => t.video_id);
+    // keep what's playing, what's next, and the song before (it may still be fading out)
+    dropBuffers(new Set([...want, S.current && S.current.video_id, S.history.length && S.history[S.history.length - 1].video_id]));
+    const vid = want.find((v) => !blobs.has(v));
+    if (!vid) return;
+    bufBusy = true; blobs.set(vid, {});
+    try {
+      const r = await fetch(streamUrl(vid));
+      if (!r.ok) throw new Error(r.statusText);
+      const blob = await r.blob();
+      if (blobs.has(vid)) blobs.set(vid, { url: URL.createObjectURL(blob) });
+    } catch { blobs.set(vid, { failed: true }); } // it'll stream instead
+    finally { bufBusy = false; }
+    bufferAhead(); // then the one after
+  }
   function retire(el) { el.pause(); el._fade = 1; el._vid = null; el.removeAttribute("src"); el.load(); }
   // How long the playing song is. YouTube's audio files are fragmented MP4, and Safari on iPhone
   // guesses their length, often far too long, then plays silence up to its guess before "ended".
@@ -217,7 +271,7 @@
     endFade();
     const old = audio, reuse = canReuse(t);
     if (reuse) { audio = standby; standby = old; }
-    else { audio.src = streamUrl(t.video_id); audio._vid = t.video_id; }
+    else { audio.src = srcFor(t); audio._vid = t.video_id; }
     S.current = t; S.started = Date.now(); S.resumeAt = at;
     if (reuse && fade > 0 && !old.paused) { audio._fade = 0; startFade(old, audio, fade); }
     else { audio._fade = 1; if (reuse) retire(old); }
@@ -231,7 +285,7 @@
     const n = S.queue[0];
     if (!volWorks || S.casting || S.repeat || !n || standby._vid === n.video_id) return;
     if (remaining > Math.max(25, (+S.settings.crossfade || 0) + 10)) return;
-    standby.src = streamUrl(n.video_id); standby._vid = n.video_id; standby._fade = 1;
+    standby.src = srcFor(n); standby._vid = n.video_id; standby._fade = 1;
     standby.preload = "auto"; standby.load();
     loadLoudness(standby, n.video_id);
   }
@@ -256,10 +310,12 @@
     const listened = audio.currentTime || 0;
     const dur = songLength();
     const skipped = skippedByUser && dur > 0 && listened < dur * 0.5;
-    api("event", { video_id: t.video_id, listened, duration: dur, skipped }).catch(() => {});
+    api("event", { video_id: t.video_id, listened, duration: dur, skipped, ...origin(t) }).catch(() => {});
     S.history.push(t);
     S.current = null;
   }
+  // where a song came from, for the Stats page: its pool (or 'manual', 'blend') and the tuning that picked it
+  const origin = (t) => (t.manual ? { pool: "manual", profile: null } : { pool: t.pool || null, profile: t.tuning || null });
   async function next(byUser = true) {
     finish(byUser);
     if (!S.queue.length) await fill(1);
@@ -282,7 +338,9 @@
     const t = S.current;
     $("#title").textContent = t ? t.title : "Nothing playing";
     document.title = t ? `${t.title}${t.artist ? " · " + t.artist : ""} — Claude de Loon` : "Claude de Loon";
-    $("#artist").textContent = t ? [t.artist, t.album].filter(Boolean).join(" · ") : "Press play to start your first queue";
+    $("#artist").innerHTML = !t ? "Press play to start your first queue"
+      : [t.artist && t.artist_id ? `<button class="link" data-aopen="${esc(t.artist_id)}" title="Open ${esc(t.artist)}'s page">${esc(t.artist)}</button>` : esc(t.artist || ""),
+        esc(t.album || "")].filter(Boolean).join(" · ");
     $("#why").textContent = t ? t.why : "";
     artStyle(t, $("#art"));
     $("#btnUp").classList.toggle("on", !!t && (t.rating > 0 || !!t.liked));
@@ -374,7 +432,10 @@
 
   onAudio("play", () => document.body.classList.add("playing"));
   onAudio("pause", () => { document.body.classList.remove("playing"); if (S.current && !fadeT) persist(); }); // save the exact position
-  onAudio("playing", () => { S.errStreak = 0; $("#playBanner").hidden = true; playedOnce = true; setLoading(false); });
+  onAudio("playing", () => {
+    S.errStreak = 0; $("#playBanner").hidden = true; playedOnce = true; setLoading(false);
+    clearTimeout(bufT); bufT = setTimeout(bufferAhead, 4000); // after this song has a head start
+  });
   onAudio("waiting", () => {
     if (pastEnd(-1.5)) return songEnded(); // Safari ran out of song but thinks there's more: move on
     if (!audio.paused) setLoading(true); // buffering mid-song, e.g. after a seek
@@ -385,7 +446,7 @@
     if (S.repeat && S.current) {
       // Repeat one: count the full listen, then go round again.
       const d = songLength();
-      api("event", { video_id: S.current.video_id, listened: d, duration: d, skipped: false }).catch(() => {});
+      api("event", { video_id: S.current.video_id, listened: d, duration: d, skipped: false, ...origin(S.current) }).catch(() => {});
       audio.currentTime = 0; audio.play().catch(() => {});
       return;
     }
@@ -553,6 +614,7 @@
   async function startSeed(body) {
     try {
       toast("Building a session…");
+      S.blend = null; // a session replaces a blend
       S.seed = await api("seed", body);
       await fill(15, true); go("queue");
     } catch (e) { toast(e.message); }
@@ -688,7 +750,7 @@
       const r = await api("search?q=" + encodeURIComponent(v));
       lastResults = Object.fromEntries(r.tracks.map((t) => [t.video_id, t]));
       $("#results").innerHTML =
-        r.artists.map((a) => `<button data-artist="${esc(a.id)}" title="Start a session around this artist">◎ ${esc(a.name)}<small>artist${a.in_library ? " · yours" : ""}</small></button>`).join("") +
+        r.artists.map((a) => `<button data-aopen="${esc(a.id)}" title="Open this artist's page">♪ ${esc(a.name)}<small>artist${a.in_library ? " · yours" : ""}</small></button>`).join("") +
         r.tracks.map((t) => `<div class="res">
           <button class="res-main" data-track="${esc(t.video_id)}" title="Start a session around this song">◎ ${esc(t.title)}<small>${esc(t.artist)}${len(t) ? " · " + len(t) : ""}${t.in_library ? " · in library" : ""}</small></button>
           <button class="ghost sm" data-next="${esc(t.video_id)}">Play next</button>
@@ -712,7 +774,7 @@
     const b = e.target.closest("button"); if (!b) return;
     if (b.dataset.next || b.dataset.add) { enqueue(lastResults[b.dataset.next || b.dataset.add], !!b.dataset.next); return; }
     $("#results").innerHTML = ""; $("#q").value = "";
-    startSeed(b.dataset.artist ? { artist_id: b.dataset.artist } : { video_id: b.dataset.track });
+    if (b.dataset.track) startSeed({ video_id: b.dataset.track });
   });
 
   // ---------------------------------------------------------------- tune
@@ -752,6 +814,7 @@
     api("queue", { profile: p, n: 0 }).then((r) => {
       $("#poolSizes").textContent = Object.entries(r.pools).map(([k, v]) => `${POOLS[k][0]}: ${v.toLocaleString()}`).join(" · ");
     }).catch(() => {});
+    loadSuggestions();
   }
   $("#freshOnly").onchange = (e) => { S.profile.fresh_only = e.target.checked; S.dirty = true; };
   $("#neverOnly").onchange = (e) => { S.profile.never_played_only = e.target.checked; S.dirty = true; };
@@ -894,6 +957,10 @@
     const fresh = mine.filter((x) => x.first_seen > seen).length;
     $("#newBadge").hidden = looking || !fresh || !seen; // nothing to flag before your first look
     $("#newBadge").textContent = fresh > 9 ? "9+" : fresh;
+    // the star fills in while there are releases from your artists you haven't seen yet
+    const tab = document.querySelector('.tabs [data-go="new"]');
+    tab.classList.toggle("has-new", !looking && fresh > 0);
+    tab.setAttribute("aria-label", !looking && fresh > 0 ? `New releases: ${fresh} you haven't seen` : "New releases");
     if (!looking) return;
     store.set("relSeen", Math.max(seen, ...r.releases.map((x) => x.first_seen)));
     S.releases = r.releases;
@@ -948,6 +1015,148 @@
     if (!S.queue.length) return;
     skipQuietly(); toast("Shuffling new releases");
     go("now");
+  };
+
+  // ---------------------------------------------------------------- tuning suggestions
+  // Changes your last month of listening points to, for the tuning on screen. Apply tries one
+  // (as an unsaved tweak: Save as… keeps it); Dismiss hides it for a month.
+  async function loadSuggestions() {
+    const box = $("#suggestions");
+    let r;
+    try { r = await api("suggestions", { profile: S.profile }); } catch { box.hidden = true; return; }
+    S.suggestions = r.suggestions;
+    box.hidden = !r.suggestions.length;
+    box.innerHTML = `<h3>Suggestions from your listening</h3>` + r.suggestions.map((x, i) => `
+      <div class="sugg"><b>${esc(x.title)}</b><p>${esc(x.detail)}</p>
+        <div class="btns"><button class="primary sm" data-sapply="${i}">Apply</button><button class="ghost sm" data-sdismiss="${i}">Dismiss</button></div></div>`).join("");
+  }
+  $("#suggestions").addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-sapply],[data-sdismiss]"); if (!b) return;
+    const x = S.suggestions[+(b.dataset.sapply ?? b.dataset.sdismiss)];
+    api(`suggestions/${encodeURIComponent(x.id)}/dismiss`, {}).catch(() => {}); // either way, don't suggest it again soon
+    if (b.dataset.sdismiss !== undefined) { b.closest(".sugg").remove(); if (!$("#suggestions .sugg")) $("#suggestions").hidden = true; return; }
+    for (const [k, v] of Object.entries(x.change)) S.profile[k] = v && typeof v === "object" ? { ...S.profile[k], ...v } : v;
+    S.dirty = true; store.set("profile", S.profile);
+    renderTune();
+    await fill(15, true);
+    toast(`Applied: ${x.title}. Your queue uses it now; Save as… keeps it`);
+  });
+
+  // ---------------------------------------------------------------- stats
+  let statsDays = 30;
+  const pct = (x) => (x == null ? "–" : Math.round(100 * x) + "%");
+  function hours(mins) { return mins < 60 ? `${mins} min` : `${Math.floor(mins / 60)} hr${mins % 60 ? ` ${mins % 60} min` : ""}`; }
+  const POOL_COLOR = { library: "var(--lib)", known_artists: "var(--known)", new_artists: "var(--new)", blend: "var(--blend)", manual: "var(--ink3)" };
+  async function loadStats(days = statsDays) {
+    statsDays = days;
+    document.querySelectorAll("#statsDays button").forEach((b) => b.classList.toggle("on", +b.dataset.days === days));
+    const body = $("#statsBody");
+    let s;
+    try { s = await api("insights?days=" + days); } catch (e) { body.innerHTML = `<p class="desc">${esc(e.message)}</p>`; return; }
+    if (!s.plays) { body.innerHTML = `<p class="desc">No plays here in this period yet. Listen for a while and come back.</p>`; return; }
+    const tile = (v, l) => `<div class="stat"><b>${v}</b><span>${l}</span></div>`;
+    const since = s.since_recorded ? new Date(s.since_recorded * 1000).toLocaleDateString() : null;
+    body.innerHTML = `
+      <div class="stats">
+        ${tile(s.plays.toLocaleString(), "plays")}${tile(hours(s.minutes), "listening")}
+        ${tile(pct(s.skip_rate), "skipped")}${tile(s.artists.toLocaleString(), "artists")}
+        ${tile(s.new_songs.toLocaleString(), "songs heard for the first time")}${tile(s.new_artists.toLocaleString(), "artists heard for the first time")}
+      </div>
+      <h3>Where your songs came from</h3>
+      <ul class="meters">${s.pools.map((p) => `<li>
+        <div class="m-lab"><span><span class="dot" style="background:${POOL_COLOR[p.pool] || "var(--ink3)"}"></span>${esc(p.name)}</span>
+          <span class="m-val">${p.plays} plays · ${pct(p.skip_rate)} skipped</span></div>
+        <div class="meter" role="img" aria-label="${esc(p.name)}: ${pct(p.skip_rate)} skipped"><div style="width:${Math.round(100 * (p.skip_rate || 0))}%;background:${POOL_COLOR[p.pool] || "var(--ink3)"}"></div></div>
+        ${p.keepers != null && p.pool !== "manual" ? `<div class="m-note">${p.keepers ? `You kept ${p.keepers} of the ${p.songs} songs you heard (liked or saved them)` : `${p.songs} songs heard, none kept yet`}</div>` : ""}
+      </li>`).join("")}</ul>
+      <p class="desc small">The bars show how often you skipped. ${since ? "" : "Plays from before this page existed are sorted by where each song came from."}</p>
+      ${s.tunings.length ? `<h3>Your tunings</h3>
+        <table class="tunings"><thead><tr><th>Tuning</th><th>Plays</th><th>Skipped</th></tr></thead><tbody>
+        ${s.tunings.map((t) => `<tr><td>${esc(t.name)}</td><td>${t.plays}</td><td>${pct(t.skip_rate)}</td></tr>`).join("")}</tbody></table>
+        <p class="desc small">Each play remembers the tuning that picked it${since ? `, since ${since}` : ""}. Compare a tuning before and after a change to see what it did.</p>` : ""}
+      <h3>Top artists</h3>
+      <ol class="toplist">${s.top_artists.map((a) => `<li><button class="link" data-aopen="${esc(a.id)}">${esc(a.name || "Unknown")}</button><span>${a.plays}</span></li>`).join("")}</ol>
+      <h3>Top songs</h3>
+      <ol class="tracks">${s.top_songs.map((t, i) => `<li>${thumbHtml(t)}<div class="tt"><div class="t1">${esc(t.title)}</div>${sub(t)}
+        <div class="t3">${t.plays} ${t.plays === 1 ? "play" : "plays"}</div></div><button class="ghost sm" data-stnext="${i}">Play next</button></li>`).join("")}</ol>`;
+    S.topSongs = s.top_songs;
+  }
+  $("#statsDays").addEventListener("click", (e) => { const b = e.target.closest("[data-days]"); if (b) loadStats(+b.dataset.days); });
+  $("#statsBody").addEventListener("click", (e) => { const b = e.target.closest("[data-stnext]"); if (b) enqueue(S.topSongs[+b.dataset.stnext], true); });
+  $("#btnStats").onclick = () => { go("stats", { push: true }); loadStats(); };
+
+  // ---------------------------------------------------------------- artist pages
+  // Their songs, most popular first (so the deep cuts are at the bottom), new releases and related
+  // artists. The first visit to an artist Deepcut hasn't explored fetches their catalogue.
+  async function openArtist(id, { push = true } = {}) {
+    go("artist", { push }); // (before S.artistId changes, so Back returns to the artist you came from)
+    S.artistId = id;
+    const body = $("#artistBody");
+    body.innerHTML = `<p class="desc">Loading…</p>`;
+    let a;
+    try { a = await api("artist/" + encodeURIComponent(id)); } catch (e) { body.innerHTML = `<p class="desc">${esc(e.message)}</p>`; return; }
+    if (S.artistId !== id) return; // moved on meanwhile
+    S.artist = a;
+    const songRow = (t, i) => {
+      const bits = [t.plays ? `played ${t.plays}×` : "never played"];
+      if (t.artist_rank != null && t.artist_rank >= 10) bits.push(`deep cut #${t.artist_rank + 1}`);
+      if (t.in_library) bits.push("in your library"); else if (t.liked) bits.push("liked");
+      return `<li>${t.artist_rank != null ? `<span class="rank">${t.artist_rank + 1}</span>` : `<span class="rank">·</span>`}
+        <div class="tt"><div class="t1">${esc(t.title)}</div><div class="t2">${esc(t.album || "")}${len(t) ? `${t.album ? " · " : ""}${len(t)}` : ""}</div>
+        <div class="t3">${bits.join(" · ")}</div></div>
+        <button class="ghost sm" data-anext="${i}">Play next</button></li>`;
+    };
+    const kind = (r) => r.kind || "Album";
+    body.innerHTML = `
+      <div class="artist-head">${thumbHtml({ thumb: a.thumb, artist: a.name, title: a.name })}
+        <div><h2>${esc(a.name)}</h2><p class="desc">${a.in_library ? "In your library" : "Not in your library"} · ${a.tracks.length} ${a.tracks.length === 1 ? "song" : "songs"} here · ${a.played} played</p></div></div>
+      <div class="btns">
+        <button class="primary" data-aseed>◎ Session around ${esc(a.name)}</button>
+        ${a.on_ytm ? `<a class="ghost" href="https://music.youtube.com/channel/${encodeURIComponent(a.id)}" target="_blank" rel="noopener">↗ YouTube Music</a>` : ""}
+        <button class="ghost${a.blocked ? "" : " danger"}" data-ablock>${a.blocked ? "Unblock" : "⊘ Less of this artist"}</button>
+      </div>
+      ${a.blocked ? `<p class="desc">Blocked: their songs don't play. Unblock to hear them again.</p>` : ""}
+      ${a.releases.length ? `<h3>New releases</h3><ul class="plain">${a.releases.map((r) => `<li><a href="${ytmAlbum(r)}" target="_blank" rel="noopener">${esc(r.title)}</a> <span class="desc">${esc(kind(r))} · ${ago(r.released)}</span></li>`).join("")}</ul>` : ""}
+      <h3>Songs, most popular first</h3>
+      ${a.tracks.length ? `<ol class="tracks artist-songs">${a.tracks.map(songRow).join("")}</ol>` : `<p class="desc">No songs from ${esc(a.name)} here yet. Run a full sync, or open them in YouTube Music.</p>`}
+      ${a.related.length ? `<h3>Related artists</h3><div class="chips wrap">${a.related.map((r) => `<button data-aopen="${esc(r.id)}">${esc(r.name)}${r.in_library ? " · yours" : ""}</button>`).join("")}</div>` : ""}`;
+  }
+  $("#artistBody").addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-anext],[data-aseed],[data-ablock]"); if (!b) return;
+    const a = S.artist;
+    if (b.dataset.anext !== undefined) return enqueue(a.tracks[+b.dataset.anext], true);
+    if (b.dataset.aseed !== undefined) return startSeed({ artist_id: a.id });
+    if (!a.blocked && !confirm(`Stop playing ${a.name}? You can undo this here or in Settings.`)) return;
+    await api(`artist/${encodeURIComponent(a.id)}/block`, { blocked: !a.blocked }, "PUT");
+    if (!a.blocked) { S.queue = S.queue.filter((q) => q.artist_id !== a.id); renderQueue(); persist(); }
+    toast(a.blocked ? `Unblocked ${a.name}` : `Blocked ${a.name}`);
+    openArtist(a.id, { push: false });
+  });
+
+  // ---------------------------------------------------------------- blend
+  // Your picks and a friend's library, in turn. Only people who switched Blend on are listed.
+  $("#btnBlend").onclick = async () => {
+    openSheet(`<h4>Blend with…</h4><p class="desc sheet-note">Loading…</p>`);
+    let r;
+    try { r = await api("blend/people"); } catch (e) { openSheet(`<h4>Blend</h4><p class="desc sheet-note">${esc(e.message)}</p>`); return; }
+    openSheet(`<h4>Blend with…</h4>
+      <p class="desc sheet-note">Your queue alternates between your own picks and songs from their library: their favourites, songs you haven't heard, and songs you both have.</p>
+      ${r.people.map((u) => `<button class="item" data-blend="${u.id}" data-name="${esc(u.username)}">⇄ ${esc(u.username)}</button>`).join("")
+        || `<p class="desc sheet-note">Nobody on this server has switched Blend on yet. Each person does it in <b>Settings → Blend</b>.</p>`}
+      ${S.blend ? `<button class="item" data-blend="off">End the blend with ${esc(S.blend.name)}</button>` : ""}`);
+    $("#sheetBody").onclick = async (e) => {
+      const b = e.target.closest("[data-blend]"); if (!b) return;
+      sheet.close();
+      S.blend = b.dataset.blend === "off" ? null : { id: +b.dataset.blend, name: b.dataset.name };
+      if (S.blend) S.seed = null;
+      await fill(15, true);
+      toast(S.blend ? `Blending with ${S.blend.name}` : "Blend ended");
+    };
+  };
+  $("#clearBlend").onclick = () => { S.blend = null; fill(15, true); toast("Blend ended"); };
+  $("#blendOk").onchange = async (e) => {
+    await api("settings", { blend_ok: e.target.checked }, "PUT");
+    toast(e.target.checked ? "Others on this server can now blend with your library" : "Blend with your library is off");
   };
 
   // ---------------------------------------------------------------- accounts
@@ -1106,6 +1315,7 @@
       ss.appendChild(d);
     }
     renderPlaybackSettings(st.settings);
+    $("#blendOk").checked = !!st.settings.blend_ok;
     const s = await api("stats");
     const pct = s.library ? Math.round((100 * s.never_played) / s.library) : 0;
     $("#stats").innerHTML = `
@@ -1130,7 +1340,7 @@
     clearTimeout(pollT);
     if (sy.running) pollT = setTimeout(refreshSettings, 2000);
   }
-  const FOUND_VIA = { artist: "From your artists' catalogues", related: "From a related artist", radio: "From YT Music radio", release: "From a new release" };
+  const FOUND_VIA = { artist: "From your artists' catalogues", related: "From a related artist", radio: "From YT Music radio", release: "From a new release", blend: "From a Blend" };
   function renderPlaybackSettings(st) {
     const pb = $("#playbackSettings"); pb.innerHTML = "";
     const norm = document.createElement("label"); norm.className = "toggle";
@@ -1153,6 +1363,15 @@
       S.settings.crossfade = v;
     };
     pb.appendChild(cf);
+    const buf = document.createElement("label"); buf.className = "toggle";
+    buf.innerHTML = `<input type="checkbox" ${st.buffer_ahead ? "checked" : ""}>
+      <span>Download the next two songs ahead, so music keeps playing through tunnels and dead spots (uses a little more data when you skip)</span>`;
+    buf.querySelector("input").onchange = async (e) => {
+      await api("settings", { buffer_ahead: e.target.checked }, "PUT");
+      S.settings.buffer_ahead = e.target.checked;
+      if (e.target.checked) bufferAhead(); else dropBuffers();
+    };
+    pb.appendChild(buf);
   }
   $("#finds").addEventListener("click", (e) => {
     const b = e.target.closest("[data-findnext]"); if (!b) return;
@@ -1193,7 +1412,7 @@
     // "refreshed": yt-dlp saves YouTube's renewed cookies back into the file as songs play.
     const fresh = c.refreshed && (!c.added || c.refreshed - c.added > 60) ? `last refreshed ${when(c.refreshed)}` : "";
     const parts = [c.added ? `Added ${when(c.added)}` : "", fresh, c.count ? (c.count === 1 ? "1 cookie" : `${c.count} cookies`) : ""].filter(Boolean).join(" · ");
-    $("#cookieStatus").textContent = !c.present ? "" : parts.charAt(0).toUpperCase() + parts.slice(1) + ". Every song plays as your account.";
+    $("#cookieStatus").textContent = !c.present ? "" : parts.charAt(0).toUpperCase() + parts.slice(1) + ". Used for your uploads, and when YouTube won't play a song without a sign-in.";
     $("#cookieStatus").hidden = !c.present;
     $("#btnCookieAdd").textContent = c.present ? "Replace cookies.txt…" : "Add cookies.txt…";
     $("#btnCookieRemove").hidden = !c.present;
@@ -1211,11 +1430,11 @@
     if (f.size > 512 * 1024) return toast("That file is too big to be a cookies.txt");
     try {
       const r = await api("cookies", { text: await f.text() });
-      renderCookies(r.cookies); toast("Cookies added: songs now play as your account");
+      renderCookies(r.cookies); toast("Cookies added");
     } catch (err) { toast(err.message); }
   };
   $("#btnCookieRemove").onclick = async () => {
-    if (!confirm("Remove your cookies.txt from the server? Songs will play without your account again.")) return;
+    if (!confirm("Remove your cookies.txt from the server? Your uploads won't play until you add one again (or paste fresh headers).")) return;
     try { const r = await api("cookies", null, "DELETE"); renderCookies(r.cookies); toast("Cookies removed"); }
     catch (err) { toast(err.message); }
   };
@@ -1231,7 +1450,7 @@
       const local = store.get("session", null) || {};
       if (!r.saved || r.device === device || r.saved <= (local.updated || 0) + 5 || !audio.paused) return;
       if (!r.current && !(r.queue || []).length) return;
-      S.queue = r.queue || []; S.history = r.history || []; S.current = r.current || null; S.seed = r.seed || null;
+      S.queue = r.queue || []; S.history = r.history || []; S.current = r.current || null; S.seed = r.seed || null; S.blend = r.blend || null;
       S.resumeAt = r.position || 0;
       store.set("session", { ...r, updated: r.saved, device });
       renderNow(); renderQueue();
@@ -1281,7 +1500,7 @@
       }
       else selectProfile(S.active);
       const sess = store.get("session", null);
-      if (sess) { S.queue = sess.queue || []; S.history = sess.history || []; S.current = sess.current; S.seed = sess.seed; S.resumeAt = sess.position || 0; }
+      if (sess) { S.queue = sess.queue || []; S.history = sess.history || []; S.current = sess.current; S.seed = sess.seed; S.blend = sess.blend || null; S.resumeAt = sess.position || 0; }
       renderNow(); renderQueue(); renderSleep();
       openSharedLink(); // works before your account is connected, too
       const st = await api("status");

@@ -11,6 +11,7 @@
   --lib: #e8a33d;
   --known: #7fb3a3;
   --new: #c77d9b;
+  --blend: #8ea6d8;
   --bad: #d9654f;
   --serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
   --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
@@ -149,7 +150,7 @@ h3 { font: 600 13px var(--sans); text-transform: uppercase; letter-spacing: .8px
 .tracks .x { color: var(--ink3); padding: 8px; }
 .tracks.dim li { opacity: .55; }
 .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; }
-.dot.library { background: var(--lib); } .dot.known_artists { background: var(--known); } .dot.new_artists { background: var(--new); }
+.dot.library { background: var(--lib); } .dot.known_artists { background: var(--known); } .dot.new_artists { background: var(--new); } .dot.blend { background: var(--blend); }
 
 .search { position: relative; margin-top: 6px; }
 .search input, textarea { width: 100%; background: var(--bg2); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; color: var(--ink); font: inherit; }
@@ -267,3 +268,53 @@ details summary { cursor: pointer; color: var(--amber2); }
 #cookieState { color: var(--ink3); font-size: 13px; }
 #cookieState.bad { color: #ff8a7a; }
 .cookie-problem { color: #ff8a7a; border-left: 3px solid #ff8a7a; padding-left: 10px; }
+
+/* the New tab's star fills in while there are releases from your artists you haven't seen */
+.tabs button.has-new svg { fill: var(--amber); stroke: var(--amber); }
+
+/* pages outside the tabs (stats, artists) */
+.backlink { color: var(--amber2); font-size: 14px; padding: 8px 0 0; }
+.link { color: inherit; text-decoration: underline; text-decoration-color: var(--ink3); text-underline-offset: 3px; padding: 0; }
+.link:hover { text-decoration-color: currentColor; }
+.head-btns { display: flex; gap: 6px; }
+.desc.small { font-size: 12px; color: var(--ink3); }
+.chips.wrap { flex-wrap: wrap; overflow: visible; }
+
+/* tuning suggestions */
+.suggestions h3 { margin-top: 18px; }
+.sugg { background: var(--bg2); border: 1px solid #4b3a1f; border-radius: 12px; padding: 10px 14px; margin: 10px 0; }
+.sugg b { color: var(--amber2); font-weight: 600; }
+.sugg p { margin: 4px 0 0; font-size: 14px; color: var(--ink2); }
+.sugg .btns { margin: 10px 0 2px; }
+
+/* stats */
+#statsDays { margin: 4px 0 14px; }
+#statsDays button { font-size: 13px; padding: 5px 12px; }
+.meters { list-style: none; margin: 0; padding: 0; }
+.meters li { padding: 8px 0; border-bottom: 1px solid #1f1c18; }
+.m-lab { display: flex; justify-content: space-between; gap: 10px; font-size: 14px; }
+.m-val { color: var(--ink2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.meter { height: 6px; border-radius: 4px; background: var(--bg3); margin-top: 6px; overflow: hidden; }
+.meter div { height: 100%; border-radius: 4px; min-width: 2px; }
+.m-note { font-size: 12px; color: var(--ink3); margin-top: 4px; }
+.tunings { width: 100%; border-collapse: collapse; font-size: 14px; }
+.tunings th { text-align: left; font-weight: 500; font-size: 12px; color: var(--ink3); padding: 4px 0; }
+.tunings td { padding: 7px 0; border-top: 1px solid #1f1c18; font-variant-numeric: tabular-nums; }
+.tunings th:not(:first-child), .tunings td:not(:first-child) { text-align: right; width: 70px; }
+.toplist { margin: 0; padding-left: 22px; }
+.toplist li { padding: 5px 0; }
+.toplist li span { float: right; color: var(--ink3); font-variant-numeric: tabular-nums; }
+
+/* artist pages */
+.artist-head { display: flex; gap: 14px; align-items: center; margin-top: 12px; }
+.artist-head .th { width: 72px; height: 72px; flex: none; border-radius: 50%; background: var(--bg3) center/cover; display: grid; place-items: center;
+  font: italic 600 28px var(--serif); color: #0008; }
+.artist-head h2 { font-size: 22px; }
+.artist-head .desc { margin: 4px 0 0; }
+.artist-songs li { grid-template-columns: 28px 1fr auto; }
+.artist-songs .rank { color: var(--ink3); font-size: 13px; text-align: right; font-variant-numeric: tabular-nums; }
+.plain { list-style: none; padding: 0; margin: 0; }
+.plain li { padding: 4px 0; }
+.plain a { color: var(--amber2); }
+#artist .link { font-size: inherit; color: var(--ink2); }
+a.ghost { text-decoration: none; display: inline-block; }
