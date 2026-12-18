@@ -136,6 +136,8 @@ def test_cookie_verdict(messages, private, failed, verdict):
 class FakeYDL:
     """Stands in for yt-dlp: says what `script` says, then succeeds or fails."""
     script = ([], None)
+    anonymous_error = None  # how YouTube answers requests without cookies (None: it plays them)
+    calls: list = []  # the cookie file of each request (None: anonymous)
 
     def __init__(self, opts):
         self.opts = opts
@@ -147,6 +149,9 @@ class FakeYDL:
         return False
 
     def extract_info(self, url, download=False):
+        FakeYDL.calls.append(self.opts.get("cookiefile"))
+        if FakeYDL.anonymous_error and not self.opts.get("cookiefile"):
+            raise Exception(FakeYDL.anonymous_error)
         warnings, error = FakeYDL.script
         for w in warnings:
             self.opts["logger"].warning(w)
@@ -165,17 +170,17 @@ def test_settings_show_when_cookies_stop_working(monkeypatch):
     assert c["added"] and c["problem"] is None and c["refreshed"]
 
     FakeYDL.script = (["The provided YouTube account cookies are no longer valid."], None)
-    sp.resolver.resolve("song1")  # the song still plays, but the cookies weren't taken
+    sp.resolver.resolve("up0", private=True)  # the upload still plays, but the cookies weren't taken
     p = root.get("/api/status").json()["cookies"]["problem"]
     assert p["reason"] == "rejected" and p["at"]
 
     FakeYDL.script = ([], "ERROR: [youtube] gone: Video unavailable")
     with pytest.raises(Exception):
-        sp.resolver.resolve("gone")
+        sp.resolver.resolve("gone", private=True)
     assert root.get("/api/status").json()["cookies"]["problem"]["reason"] == "rejected"  # unrelated failure changes nothing
 
     FakeYDL.script = ([], None)
-    sp.resolver.resolve("song2")  # taken again
+    sp.resolver.resolve("up2", private=True)  # taken again
     assert root.get("/api/status").json()["cookies"]["problem"] is None
 
     FakeYDL.script = ([], "ERROR: [youtube] up1: Private video. please sign in")
@@ -199,3 +204,45 @@ def test_no_cookies_file_no_verdicts(monkeypatch):
     sp.resolver.resolve("song3")  # anonymous playback: nothing to report
     assert sp.db.get("cookies_problem") is None
     FakeYDL.script = ([], None)
+
+
+def test_cookies_only_when_needed(monkeypatch):
+    import yt_dlp
+
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", FakeYDL)
+    sp = main.spaces.get(1)
+    res = sp.resolver
+    assert root.post("/api/cookies", json={"text": GOOD}).status_code == 200
+    FakeYDL.calls, FakeYDL.script = [], ([], None)
+
+    res.resolve("plain1")  # a regular song plays anonymously
+    res.resolve("mine1", private=True)  # your upload needs your account
+    assert FakeYDL.calls == [None, str(sp.cookies_file)]
+
+    # YouTube bot-checks anonymous requests: try once without, then with cookies.txt, and keep
+    # using it for a while rather than paying for a failed try on every song
+    FakeYDL.calls, FakeYDL.anonymous_error = [], "ERROR: [youtube] b1: Sign in to confirm you’re not a bot"
+    res.resolve("bot1")
+    res.resolve("bot2")
+    assert FakeYDL.calls == [None, str(sp.cookies_file), str(sp.cookies_file)]
+    FakeYDL.anonymous_error = None
+    res.bot_until = 0  # half an hour later: anonymous again
+    FakeYDL.calls = []
+    res.resolve("plain2")
+    assert FakeYDL.calls == [None]
+
+    # an age check also needs a sign-in; other failures don't send your cookies
+    FakeYDL.calls, FakeYDL.anonymous_error = [], "ERROR: [youtube] a1: Sign in to confirm your age"
+    res.resolve("age1")
+    assert FakeYDL.calls == [None, str(sp.cookies_file)] and res.bot_until == 0
+    FakeYDL.calls, FakeYDL.anonymous_error = [], "ERROR: [youtube] g1: Video unavailable"
+    with pytest.raises(Exception):
+        res.resolve("gone1")
+    assert FakeYDL.calls == [None]
+
+    root.delete("/api/cookies")  # without a cookies.txt, a bot check is just a failure
+    FakeYDL.calls, FakeYDL.anonymous_error = [], "ERROR: [youtube] b3: Sign in to confirm you're not a bot"
+    with pytest.raises(Exception):
+        res.resolve("bot3")
+    assert FakeYDL.calls == [None]
+    FakeYDL.anonymous_error, FakeYDL.calls = None, []

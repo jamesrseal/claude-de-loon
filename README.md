@@ -178,8 +178,8 @@ This is ytmusicapi's [browser authentication](https://ytmusicapi.readthedocs.io/
 3. Right-click a POST `browse?…` request → **Copy → Copy request headers**.
 4. Paste the headers into Settings. They're saved in your account's data folder (`browser.json`) and stay valid until you sign out of that browser session. Each person does this with their own account.
 
-**Optional: a cookies.txt.** If your uploads won't play, YouTube starts refusing songs, or you want Premium audio quality, add a `cookies.txt` in **Settings → YouTube Music → Cookies file**. With one, every song plays as your account.
-1. Install the **Get cookies.txt LOCALLY** extension (Chrome) or **cookies.txt** (Firefox), and allow it in private windows.
+**Optional: a cookies.txt.** If your uploads won't play, or YouTube starts refusing songs, add a `cookies.txt` in **Settings → YouTube Music → Cookies file**. It's only used when needed: for your uploads, and for songs YouTube won't play without a sign-in (when it asks the server to prove it isn't a bot, or for age-restricted songs). After a bot check it's used for half an hour, then the server tries without it again. Everything else plays without your account, so your sign-in is used as little as possible.
+1. Use **Firefox** with the **cookies.txt** extension, and allow it in private windows. Chrome on Windows ties Google sign-ins to your PC, so cookies copied out of it can stop working within a day or two.
 2. In a private window, sign in at music.youtube.com, then click the extension → format **Netscape** → **Export**.
 3. Close the private window straight away (don't sign out: YouTube refreshes the cookies of an open session), then add the file in Settings.
 

@@ -93,6 +93,7 @@ def headers_to_cookiefile(auth_file, out) -> bool:
 COOKIES_REJECTED = ("cookies are no longer valid", "cookies are invalid")
 BOT_CHECK = ("confirm you're not a bot", "confirm you’re not a bot")
 PRIVATE = ("private video", "please sign in")
+BOT_PAUSE = 30 * 60  # after a bot check, use cookies.txt for this long before trying without again
 
 
 def cookie_verdict(messages: list[str], private: bool, failed: bool) -> str | None:
@@ -127,9 +128,10 @@ class _Heard:
 
 class Resolver:
     def __init__(self, cookies_file=None, auth_file=None, on_cookies=None):
-        self.cookies_file = cookies_file  # cookies.txt you exported yourself: used for every track
+        self.cookies_file = cookies_file  # cookies.txt you exported yourself: used only when needed
         self.auth_file = auth_file  # browser.json: its cookies are used for your private uploads only
         self.on_cookies = on_cookies  # told after each use of cookies.txt: None (fine), 'rejected' or 'bot'
+        self.bot_until = 0.0  # until then, YouTube is bot-checking anonymous requests: go with cookies.txt
         self.cache: dict[str, Resolved] = {}
         self.lock = threading.Lock()
 
@@ -157,10 +159,40 @@ class Resolver:
             self.cache.pop(vid, None)
 
     def resolve(self, vid: str, private: bool = False) -> Resolved:
+        """Your cookies are only sent when they're needed: for your uploads, and for songs YouTube
+        won't play without a sign-in (after a bot check, or an age check). Everything else plays
+        anonymously, so your sign-in is used far less: YouTube is less likely to end it or flag it."""
         with self.lock:
             r = self.cache.get(vid)
             if r and r.expires > time.time():
                 return r
+        own = self.cookies_file if self.cookies_file and self.cookies_file.exists() else None
+        if private:  # your upload: private to your account
+            info = self._extract(vid, own or self._upload_cookies(), private, report=own is not None)
+        elif own and time.time() < self.bot_until:  # YouTube is bot-checking anonymous requests
+            info = self._extract(vid, own, private, report=True)
+        else:
+            try:
+                info = self._extract(vid, None, private, report=False)
+            except Exception as e:
+                text = str(e).lower()
+                if not own or "sign in" not in text:  # e.g. "Sign in to confirm you're not a bot / your age"
+                    raise
+                if any(m in text for m in BOT_CHECK):
+                    self.bot_until = time.time() + BOT_PAUSE
+                    log.info("YouTube asked for a sign-in; using your cookies.txt for the next %d min", BOT_PAUSE // 60)
+                info = self._extract(vid, own, private, report=True)
+        ext = info.get("audio_ext") or info.get("ext") or "m4a"
+        mime = {"m4a": "audio/mp4", "mp4": "audio/mp4", "webm": "audio/webm", "opus": "audio/ogg"}.get(ext, "audio/mp4")
+        r = Resolved(
+            info["url"], dict(info.get("http_headers") or {}), mime, time.time() + TTL, info.get("available_at") or 0
+        )
+        with self.lock:
+            self.cache[vid] = r
+        return r
+
+    def _extract(self, vid: str, cookiefile, private: bool, report: bool) -> dict:
+        """Ask yt-dlp for the track, with cookiefile if given. report: tell on_cookies how it went."""
         from yt_dlp import YoutubeDL
 
         opts = {
@@ -173,28 +205,17 @@ class Resolver:
             # yt-dlp only enables deno by default; also accept node for installs outside Docker.
             "js_runtimes": {"deno": {}, "node": {}},
         }
-        own = bool(self.cookies_file and self.cookies_file.exists())
-        if own:
-            opts["cookiefile"] = str(self.cookies_file)
-        elif private and (cf := self._upload_cookies()):
-            # Regular tracks stay anonymous; only uploads need (and get) your account.
-            opts["cookiefile"] = str(cf)
+        if cookiefile:
+            opts["cookiefile"] = str(cookiefile)
         heard = _Heard()
         opts["logger"] = heard
         try:
             with YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(f"https://music.youtube.com/watch?v={vid}", download=False)
         except Exception as e:
-            if own:
+            if report:
                 self._report(cookie_verdict(heard.messages + [str(e)], private, failed=True), failed=True)
             raise
-        if own:
+        if report:
             self._report(cookie_verdict(heard.messages, private, failed=False), failed=False)
-        ext = info.get("audio_ext") or info.get("ext") or "m4a"
-        mime = {"m4a": "audio/mp4", "mp4": "audio/mp4", "webm": "audio/webm", "opus": "audio/ogg"}.get(ext, "audio/mp4")
-        r = Resolved(
-            info["url"], dict(info.get("http_headers") or {}), mime, time.time() + TTL, info.get("available_at") or 0
-        )
-        with self.lock:
-            self.cache[vid] = r
-        return r
+        return info
