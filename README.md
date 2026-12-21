@@ -71,7 +71,7 @@ Every play remembers the pool its song came from and the tuning that picked it. 
 ### Player controls
 - **Volume and mute** sit under the play button and are remembered between visits. iPhones and iPads don't let web pages set the volume, so there you use the hardware buttons and the slider is hidden.
 - **Keyboard shortcuts** (on a computer): **Space** play/pause, **J** next song, **K** previous song, **H / L** jump 10 seconds back / ahead, **M** mute. They're ignored while you're typing in search.
-- **Repeat one** replays the current song until you turn it off or skip. Each full listen counts as a play.
+- **Repeat** plays the current song once more, then switches itself off (skipping to another song switches it off too). Both full listens count as plays.
 - **⋮** opens **Save to playlist** (one of your YouTube Music playlists, or a new private one), **Open in YouTube Music** and **Copy link**.
 - **Sleep timer** (in the ⋮ menu): stop after 15, 30, 45 or 60 minutes (with a gentle fade), or at the end of the current song (the next one is left ready to play). A ☾ badge shows the time left.
 - **Gapless playback and crossfade**: the next song loads in the background during the last ~25 seconds of the current one, so songs follow on with no gap. Set **Crossfade** in Settings → Playback to overlap and fade them instead. Not on iPhone or iPad, which don't let web pages change the volume.

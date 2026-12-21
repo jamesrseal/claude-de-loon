@@ -468,7 +468,7 @@
   }
   function preloadNext(remaining) {
     const n = S.queue[0];
-    if (!volWorks || S.casting || S.repeat || !n || standby._vid === n.video_id) return;
+    if (!volWorks || S.casting || repeating() || !n || standby._vid === n.video_id) return;
     if (remaining > Math.max(25, (+S.settings.crossfade || 0) + 10)) return;
     standby.src = srcFor(n); standby._vid = n.video_id; standby._fade = 1;
     standby.preload = "auto"; standby.load();
@@ -520,6 +520,7 @@
   }
 
   function renderNow() {
+    renderRepeat(); // repeat belongs to one song, so a new song turns the button off
     const t = S.current;
     $("#title").textContent = t ? t.title : "Nothing playing";
     document.title = t ? `${t.title}${t.artist ? " · " + t.artist : ""} — Claude de Loon` : "Claude de Loon";
@@ -629,10 +630,11 @@
   onAudio("loadedmetadata", () => { if (S.resumeAt) { audio.currentTime = S.resumeAt; S.resumeAt = 0; } });
   onAudio("ended", () => songEnded());
   function songEnded() {
-    if (S.repeat && S.current) {
-      // Repeat one: count the full listen, then go round again.
+    if (repeating()) {
+      // Repeat: count the full listen, then play it once more and switch repeat off.
       const d = songLength();
       api("event", { video_id: S.current.video_id, listened: d, duration: d, skipped: false, ...origin(S.current) }).catch(() => {});
+      setRepeat(false);
       audio.currentTime = 0; audio.play().catch(() => {});
       return;
     }
@@ -670,7 +672,7 @@
     const remaining = d ? d - audio.currentTime : Infinity;
     preloadNext(remaining);
     const cf = +S.settings.crossfade || 0;
-    if (cf > 0 && !fadeT && !S.repeat && !(S.sleep && S.sleep.endOfSong) && !audio.paused && remaining <= cf
+    if (cf > 0 && !fadeT && !repeating() && !(S.sleep && S.sleep.endOfSong) && !audio.paused && remaining <= cf
         && S.queue[0] && canReuse(S.queue[0]) && standby.readyState >= 3) {
       finish(false); play(S.queue.shift(), { fade: cf }); return;
     }
@@ -727,13 +729,23 @@
     applyVolume();
   } else $("#volumeBox").classList.add("hidden");
 
-  // Repeat one: replays the current song until you turn it off or skip.
-  S.repeat = store.get("repeat", false);
+  // Repeat: plays the current song once more, then switches itself off. It holds the song's id,
+  // so skipping to another song turns it off too.
+  const storedRepeat = store.get("repeat", false);
+  S.repeat = typeof storedRepeat === "string" ? storedRepeat : false;
+  function repeating() { return !!(S.repeat && S.current && S.repeat === S.current.video_id); }
+  function setRepeat(vid) { S.repeat = vid || false; store.set("repeat", S.repeat); renderRepeat(); }
   function renderRepeat() {
-    $("#btnRepeat").classList.toggle("on", S.repeat);
-    $("#btnRepeat").setAttribute("aria-pressed", String(S.repeat));
+    if (S.repeat && S.current && !repeating()) { S.repeat = false; store.set("repeat", false); } // moved to another song
+    const on = repeating();
+    $("#btnRepeat").classList.toggle("on", on);
+    $("#btnRepeat").setAttribute("aria-pressed", String(on));
   }
-  $("#btnRepeat").onclick = () => { S.repeat = !S.repeat; store.set("repeat", S.repeat); renderRepeat(); toast(S.repeat ? "Repeating this song" : "Repeat off"); };
+  $("#btnRepeat").onclick = () => {
+    if (repeating()) { setRepeat(false); toast("Repeat off"); return; }
+    if (!S.current) return toast("Nothing playing to repeat");
+    setRepeat(S.current.video_id); toast("This song will play once more");
+  };
   renderRepeat();
 
   $("#btnPlay").onclick = async () => {
