@@ -56,7 +56,7 @@
   function persist() {
     const sess = {
       queue: S.queue, history: S.history.slice(-50), current: S.current, seed: S.seed, blend: S.blend,
-      position: S.current && audio._vid === S.current.video_id ? audio.currentTime || 0 : S.resumeAt || 0,
+      position: loadedNow() ? pos() : S.resumeAt || 0,
       updated: Date.now() / 1000, device,
     };
     store.set("session", sess);
@@ -174,6 +174,7 @@
     bb.classList.toggle("hidden", !S.blend);
     if (S.blend) bb.querySelector("span").textContent = `Blend with ${S.blend.name}: your picks and songs from their library, in turn`;
     renderUpNext();
+    tapeSync(); // the song lined up next on the tape may have changed
   }
   $("#queue").addEventListener("click", (e) => {
     const rm = e.target.closest("[data-rm]");
@@ -304,7 +305,7 @@
   function syncLyrics(jump = false) {
     if (!lyr || !lyr.data || lyr.data.kind !== "timed" || !S.current || lyr.vid !== S.current.video_id) return;
     const box = $("#lyrLines"); if (!box || $("#pane-lyrics").hidden) return;
-    const ms = (audio.currentTime || 0) * 1000 + 250, lines = lyr.data.lines;
+    const ms = pos() * 1000 + 250, lines = lyr.data.lines;
     let i = -1;
     while (i + 1 < lines.length && lines[i + 1].t <= ms) i++;
     if (i === lyr.idx && !jump) return;
@@ -316,7 +317,7 @@
   }
   $("#lyricsBody").addEventListener("click", (e) => {
     const b = e.target.closest("[data-lt]"); if (!b || !S.current) return;
-    audio.currentTime = +b.dataset.lt / 1000;
+    setPos(+b.dataset.lt / 1000);
     syncLyrics(true);
   });
   for (const ev of ["wheel", "touchmove"]) $("#lyricsBody").addEventListener(ev, () => { if (lyr) lyr.hold = Date.now() + 5000; }, { passive: true });
@@ -372,13 +373,13 @@
   // element: they ignore page volume (so no fades) and are strict about starting players in the background.
   const volWorks = (() => { const a = document.createElement("audio"); a.volume = 0.5; return a.volume === 0.5; })();
   const streamUrl = (vid) => "api/stream/" + encodeURIComponent(vid) + (S.streamKey ? "?k=" + S.streamKey : "");
-  const canReuse = (t) => volWorks && !S.casting && standby._vid === t.video_id && !!standby.getAttribute("src");
+  const canReuse = (t) => volWorks && !S.casting && !tape.on && standby._vid === t.video_id && !!standby.getAttribute("src");
   // Tunnels and dead spots: while a song plays, the next two are downloaded in full, so they play
   // from this device even if the signal drops. Not while casting (a speaker can't reach this
   // device's copy) or when Chromecast devices are around (Chrome can't cast a downloaded copy).
   const blobs = new Map(); // video_id -> { url } once downloaded, {} while downloading, { failed } if it didn't work
   let bufT, bufBusy = false;
-  const useBlobs = () => S.settings.buffer_ahead !== false && !S.casting && !(audio.remote && castSeen.size);
+  const useBlobs = () => S.settings.buffer_ahead !== false && !S.casting && !tape.on && !(audio.remote && castSeen.size);
   function srcFor(t) { const b = blobs.get(t.video_id); return useBlobs() && b && b.url ? b.url : streamUrl(t.video_id); }
   function dropBuffers(keep = new Set()) {
     for (const [vid, b] of blobs) if (!keep.has(vid)) { if (b.url) URL.revokeObjectURL(b.url); blobs.delete(vid); }
@@ -401,11 +402,342 @@
     bufferAhead(); // then the one after
   }
   function retire(el) { el.pause(); el._fade = 1; el._vid = null; el.removeAttribute("src"); el.load(); }
+
+  // ---------------------------------------------------------------- the tape (iPhone lock screen)
+  // A locked iPhone won't let a web app start a song: when one ends, iOS closes the app's audio and
+  // won't reopen it until the app is on screen. So there, songs go onto one long "tape" (Apple's
+  // ManagedMediaSource): while a song plays, the next one is added on the end, and the player never
+  // stops between them. YouTube's audio is already in the pieces this needs (fragmented MP4).
+  // Tape time runs on across songs; each entry is one song on it: where it starts and, once all its
+  // audio is in, where it ends. A skip puts the new song further along and jumps there. iOS only
+  // opens a ManagedMediaSource with AirPlay off, so AirPlay (and Settings) switch back to the usual way.
+  const TapeMS = window.ManagedMediaSource || window.MediaSource;
+  const tapeForced = (() => { try { return localStorage.getItem("deepcut-tape") === "force"; } catch { return false; } })(); // for testing on a computer
+  const tapeCan = !!TapeMS && (tapeForced || (!volWorks && !!window.ManagedMediaSource));
+  const AHEAD = 30, BEHIND = 20; // seconds of audio kept on the tape ahead of and behind where it's playing
+  const tape = { on: false, dead: false, ms: null, sb: null, url: null, cur: null, lastInit: null, lastOff: null, seekTo: null,
+    busy: false, again: false, ending: false, retryT: 0, loaders: new Map() };
+  const tapeWanted = () => tapeCan && !tape.dead && !S.casting && store.get("lockplay", true);
+  const fmtErr = (m) => Object.assign(new Error(m), { format: true });
+  // MP4 boxes: [size][type][body]. kids() lists the complete ones in b[s, e).
+  const u32 = (b, o) => ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0;
+  const box4 = (b, o) => String.fromCharCode(b[o], b[o + 1], b[o + 2], b[o + 3]);
+  function* kids(b, s, e) {
+    while (s + 8 <= e) {
+      let size = u32(b, s), hdr = 8;
+      if (size === 1) { if (s + 16 > e) return; size = u32(b, s + 8) * 2 ** 32 + u32(b, s + 12); hdr = 16; }
+      if (size < hdr || s + size > e) return; // not all here yet
+      yield { type: box4(b, s + 4), s, b: s + hdr, e: s + size };
+      s += size;
+    }
+  }
+  function findBox(b, box, path) {
+    for (const k of kids(b, box.b, box.e)) if (k.type === path[0]) return path.length === 1 ? k : findBox(b, k, path.slice(1));
+    return null;
+  }
+  // A fragment's start (tfdt) and length (its samples' durations), in seconds.
+  function fragTimes(b, moof, L) {
+    let t = 0, n = 0;
+    const traf = findBox(b, moof, ["traf"]);
+    if (!traf) throw fmtErr("fragment without a track");
+    let def = L.trex;
+    for (const x of kids(b, traf.b, traf.e)) {
+      const fl = (b[x.b + 1] << 16) | (b[x.b + 2] << 8) | b[x.b + 3];
+      if (x.type === "tfhd") {
+        const o = x.b + 8 + (fl & 1 ? 8 : 0) + (fl & 2 ? 4 : 0);
+        if (fl & 8) def = u32(b, o);
+      } else if (x.type === "tfdt") t = b[x.b] === 1 ? u32(b, x.b + 4) * 2 ** 32 + u32(b, x.b + 8) : u32(b, x.b + 4);
+      else if (x.type === "trun") {
+        const count = u32(b, x.b + 4);
+        if (fl & 0x100) {
+          const step = 4 * [0x100, 0x200, 0x400, 0x800].filter((f) => fl & f).length;
+          for (let i = 0, o = x.b + 8 + (fl & 1 ? 4 : 0) + (fl & 4 ? 4 : 0); i < count; i++, o += step) n += u32(b, o);
+        } else n += count * def;
+      }
+    }
+    return { t: t / L.scale, d: n / L.scale };
+  }
+  function mp4Parse(L) { // cut what has arrived into the init segment and fragments
+    const b = L.buf;
+    for (const k of kids(b, L.p, L.len)) {
+      L.p = k.e;
+      if (k.type === "moov") {
+        const trak = findBox(b, k, ["trak"]), mdhd = trak && findBox(b, trak, ["mdia", "mdhd"]);
+        const stsd = trak && findBox(b, trak, ["mdia", "minf", "stbl", "stsd"]);
+        if (!mdhd || !stsd || !findBox(b, k, ["mvex"])) throw fmtErr("not fragmented MP4");
+        if (box4(b, stsd.b + 12) !== "mp4a") throw fmtErr("not AAC audio");
+        L.scale = u32(b, mdhd.b + (b[mdhd.b] === 1 ? 20 : 12));
+        const trex = findBox(b, k, ["mvex", "trex"]);
+        L.trex = trex ? u32(b, trex.b + 12) : 0;
+        L.init = b.slice(0, k.e); // ftyp + moov
+      } else if (k.type === "moof") L.moof = k;
+      else if (k.type === "mdat" && L.moof) {
+        if (!L.init) throw fmtErr("audio before its header");
+        const m = L.moof; L.moof = null;
+        const f = fragTimes(b, m, L);
+        L.frags.push({ t: f.t, d: f.d, s: m.s, e: k.e });
+      }
+    }
+  }
+  // One song's audio, downloaded in full (so it plays on through tunnels) and cut up as it arrives.
+  function tapeLoader(vid, retry = true) {
+    let L = tape.loaders.get(vid);
+    if (L && (!L.failed || !retry)) return L;
+    L = { vid, buf: new Uint8Array(1 << 20), len: 0, p: 0, init: null, scale: 0, trex: 0, moof: null, frags: [], done: false, failed: null };
+    tape.loaders.set(vid, L);
+    (async () => {
+      try {
+        const r = await fetch(streamUrl(vid));
+        if (!r.ok) throw new Error(r.status === 502 ? "YouTube didn't send the audio" : r.statusText || "HTTP " + r.status);
+        if (!/mp4/.test(r.headers.get("content-type") || "")) throw fmtErr("not MP4 audio");
+        const rd = r.body.getReader();
+        for (;;) {
+          const { done, value } = await rd.read();
+          if (tape.loaders.get(vid) !== L) { rd.cancel().catch(() => {}); return; } // not needed any more
+          if (done) break;
+          if (L.len + value.length > L.buf.length) {
+            const nb = new Uint8Array(Math.max(L.buf.length * 2, L.len + value.length));
+            nb.set(L.buf.subarray(0, L.len)); L.buf = nb;
+          }
+          L.buf.set(value, L.len); L.len += value.length;
+          const had = L.frags.length;
+          mp4Parse(L);
+          if (L.frags.length > had) tapePump();
+        }
+        if (!L.frags.length) throw fmtErr("no audio fragments");
+        L.done = true;
+      } catch (e) { L.failed = e.format ? "format" : "net"; L.err = e; console.warn("tape: " + vid + ": " + e.message); }
+      tapePump();
+    })();
+    return L;
+  }
+  const tapeEntry = (t, start, repeat = false) => ({ t, L: tapeLoader(t.video_id), start, end: Infinity, repeat, next: null });
+  const tapeOff = (e) => e.start - e.L.frags[0].t; // the timestampOffset that puts its first fragment at e.start
+  function tapeBuffered(x) {
+    const B = tape.sb ? tape.sb.buffered : null;
+    for (let i = 0; B && i < B.length; i++) if (x >= B.start(i) && x < B.end(i)) return true;
+    return false;
+  }
+  function tapeFurthest() { // past everything on the tape, or about to be
+    const B = tape.sb ? tape.sb.buffered : null;
+    let x = B && B.length ? B.end(B.length - 1) : 0;
+    for (let e = tape.cur; e; e = e.next) x = Math.max(x, e.end !== Infinity ? e.end : e.start + (e.t.duration || 900) + 30);
+    return Math.max(x, audio.currentTime || 0);
+  }
+  function sbOp(fn) { // one SourceBuffer change at a time, resolved when it's done
+    return new Promise((res, rej) => {
+      const sb = tape.sb;
+      if (!sb) return rej(new Error("tape closed"));
+      const go = () => {
+        if (tape.sb !== sb) return rej(new Error("tape closed"));
+        const off = () => { sb.removeEventListener("updateend", ok); sb.removeEventListener("error", bad); };
+        const ok = () => { off(); res(); };
+        const bad = () => { off(); rej(new Error("the browser couldn't read this song's audio")); };
+        sb.addEventListener("updateend", ok); sb.addEventListener("error", bad);
+        try { fn(sb); } catch (e) { off(); return rej(e); }
+        if (!sb.updating) ok(); // nothing to wait for (e.g. only the offset changed)
+      };
+      sb.updating ? sb.addEventListener("updateend", go, { once: true }) : go();
+    });
+  }
+  function tapeAttach() {
+    if (tape.on) return;
+    endFade(); retire(standby);
+    const ms = new TapeMS();
+    Object.assign(tape, { on: true, ms, sb: null, cur: null, lastInit: null, lastOff: null, seekTo: null, ending: false });
+    audio.disableRemotePlayback = true; // iOS opens a ManagedMediaSource only with AirPlay off
+    tape.url = URL.createObjectURL(ms);
+    audio.src = tape.url; audio._vid = null;
+    ms.addEventListener("sourceopen", () => {
+      if (tape.ms !== ms) return;
+      try {
+        tape.sb = ms.addSourceBuffer('audio/mp4; codecs="mp4a.40.2"');
+        tape.sb.mode = "segments";
+        ms.duration = 1e5; // room to jump ahead into; the tape never reaches its end, so it never "ends"
+      } catch (e) { return tapeFail(e); }
+      tape.sb.addEventListener("bufferedchange", () => tapePump()); // iOS dropped some to save memory
+      tapePump();
+    }, { once: true });
+    ms.addEventListener("startstreaming", () => tapePump());
+  }
+  function tapeDetach() {
+    if (!tape.on) return;
+    if (tape.url) URL.revokeObjectURL(tape.url);
+    Object.assign(tape, { on: false, ms: null, sb: null, url: null, cur: null, lastInit: null, lastOff: null, seekTo: null });
+    tape.loaders.clear();
+    audio.pause(); audio.removeAttribute("src"); audio.load();
+    audio.disableRemotePlayback = false;
+  }
+  // Back to the usual way, carrying on from the same spot: for a song the tape can't take, or AirPlay.
+  function tapeLeave(why) {
+    const t = S.current, at = pos(), was = !audio.paused || document.body.classList.contains("loading");
+    if (why) { console.warn("tape off: " + why); tape.dead = true; }
+    tapeDetach();
+    if (t) play(t, { at, autoplay: was });
+  }
+  function tapeFail(e) { tapeLeave(e && e.message || String(e)); }
+  function tapeSeekTo(T) {
+    tape.seekTo = T;
+    if (audio.readyState >= 1) { audio.currentTime = T; tape.seekTo = null; }
+    tapePump();
+  }
+  // Put a song on the tape and jump to it: right where it already is if it's the one lined up next.
+  function tapePlay(t, at) {
+    tapeAttach();
+    const c = tape.cur;
+    const e = c && c.next && !c.next.repeat && c.next.t.video_id === t.video_id ? c.next : tapeEntry(t, Math.ceil(tapeFurthest()) + 1);
+    e.t = t; e.next = null;
+    tape.cur = e; tape.ending = false;
+    tapeSeekTo(e.start + Math.max(0, at || 0));
+  }
+  function tapeUpNext() { // what should follow the current song
+    if (S.sleep && S.sleep.endOfSong) return null;
+    if (repeating()) return { t: S.current, repeat: true };
+    return S.queue[0] ? { t: S.queue[0], repeat: false } : null;
+  }
+  // The queue (or repeat, or the sleep timer) changed: if the wrong song is lined up next, take it off.
+  function tapeSync() {
+    const c = tape.cur;
+    if (!tape.on || !c) return;
+    const n = tapeUpNext();
+    if (c.next && (!n || c.next.t.video_id !== n.t.video_id || c.next.repeat !== n.repeat)) {
+      const from = c.next.start;
+      c.next = null;
+      if (audio.currentTime < from) sbOp((sb) => sb.remove(from, tape.ms.duration)).catch(() => {});
+    }
+    tapePrefetch();
+    tapePump();
+  }
+  function tapePrefetch() {
+    const keep = new Set([S.current, S.queue[0], S.queue[1], S.history[S.history.length - 1]].filter(Boolean).map((t) => t.video_id));
+    for (let e = tape.cur; e; e = e.next) keep.add(e.t.video_id);
+    for (const vid of [...tape.loaders.keys()]) if (!keep.has(vid)) tape.loaders.delete(vid);
+    // once this song is all here, fetch the next (and, for tunnels, the one after)
+    if (tape.cur && tape.cur.L.done) S.queue.slice(0, S.settings.buffer_ahead === false ? 1 : 2).forEach((t) => tapeLoader(t.video_id, false));
+  }
+  async function tapePump() {
+    if (!tape.on || !tape.sb) return;
+    if (tape.busy) { tape.again = true; return; }
+    tape.busy = true;
+    try {
+      do { tape.again = false; await tapeStep(); } while (tape.again && tape.on);
+    } catch (e) {
+      if (!tape.on) return;
+      if (e.name === "QuotaExceededError") { // full: let go of more of what's played, and try again soon
+        const now = audio.currentTime;
+        if (now > 3) sbOp((sb) => sb.remove(0, now - 3)).catch(() => {});
+        clearTimeout(tape.retryT); tape.retryT = setTimeout(tapePump, 2000);
+      } else tapeFail(e);
+    } finally { tape.busy = false; }
+  }
+  async function tapeStep() {
+    const c = tape.cur;
+    if (!c) return;
+    if (c.L.failed) return tapeLoadFailed(c);
+    if (c.next && c.next.L.failed) return tapeLoadFailed(c.next);
+    const now = tape.seekTo ?? audio.currentTime;
+    const B = tape.sb.buffered;
+    if (B.length && B.start(0) < now - BEHIND - 10) await sbOp((sb) => sb.remove(0, now - BEHIND)); // let go of what's played
+    // iOS says when it has enough for now (and when it wants more); still keep a few seconds ahead
+    if (tape.ms.streaming === false && tapeBuffered(now) && tapeBuffered(now + 10)) return;
+    const horizon = now + AHEAD;
+    for (let e = c; e; e = e.next) {
+      if (e.start > horizon) return;
+      const L = e.L;
+      if (!L.frags.length) return; // its first audio hasn't arrived yet
+      const o = tapeOff(e);
+      for (const f of L.frags) {
+        const a = o + f.t, z = a + f.d;
+        if (z <= now || tapeBuffered(a + f.d / 2)) continue;
+        if (a > horizon) return;
+        if (z > tape.ms.duration - 600) await sbOp(() => { tape.ms.duration = z + 1e5; });
+        if (tape.lastInit !== L || tape.lastOff !== o) {
+          await sbOp((sb) => { sb.timestampOffset = o; if (tape.lastInit !== L) sb.appendBuffer(L.init); });
+          tape.lastInit = L; tape.lastOff = o;
+        }
+        await sbOp((sb) => sb.appendBuffer(L.buf.subarray(f.s, f.e)));
+        if (tape.seekTo != null && audio.readyState >= 1) { audio.currentTime = tape.seekTo; tape.seekTo = null; }
+        if (tape.again || !tape.on) return; // something changed: start over
+      }
+      if (!L.done) return;
+      if (e.end === Infinity) { const last = L.frags[L.frags.length - 1]; e.end = o + last.t + last.d; }
+      if (e === tape.cur && !e.next) {
+        const n = tapeUpNext();
+        if (n) e.next = tapeEntry(n.t, e.end - 0.02, n.repeat); // a hair of overlap, so there's never a gap
+        tapePrefetch();
+      }
+    }
+  }
+  function tapeLoadFailed(e) {
+    const L = e.L;
+    if (L.failed === "format") return tapeFail(fmtErr("“" + e.t.title + "”: " + L.err.message));
+    if (e === tape.cur) { // like the usual player: say so and move on
+      tape.loaders.delete(L.vid); tape.cur = null; setLoading(false);
+      const t = S.current; S.current = null; if (t) S.history.push(t);
+      S.errStreak = (S.errStreak || 0) + 1;
+      if (S.errStreak >= 2) $("#playBanner").hidden = false;
+      if (S.errStreak >= 3) {
+        audio.pause(); S.current = S.queue.shift() || null; renderNow(); renderQueue();
+        toast("Stopped: several songs in a row wouldn't play");
+        return;
+      }
+      toast(`Couldn't play “${e.t.title}” — skipping`);
+      setTimeout(() => { if (!S.current) play(S.queue.shift()); }, 1200);
+      return;
+    }
+    // the song lined up next didn't download: drop it from the queue and line up the one after
+    toast(`Couldn't load “${e.t.title}” — skipping it`);
+    tape.loaders.delete(L.vid);
+    S.queue = S.queue.filter((q) => q.video_id !== e.t.video_id);
+    tape.cur.next = null;
+    renderQueue(); persist(); fill();
+  }
+  // On every timeupdate: crossing into the song lined up next makes it the current one, with no
+  // play() call (which a locked iPhone would refuse).
+  function tapeTick() {
+    const c = tape.cur;
+    if (!c) return;
+    const t = audio.currentTime;
+    if (c.next && t >= c.next.start) return tapeAdvance(c.next);
+    if (!c.next && c.end !== Infinity && t >= c.end - 0.3 && !tape.ending) { tape.ending = true; songEnded(); return; }
+    tapeSync();
+  }
+  function tapeAdvance(e) {
+    const old = tape.cur, prevT = S.current;
+    tape.cur = e; tape.ending = false; S.errStreak = 0;
+    if (prevT) {
+      const d = old.end !== Infinity ? old.end - old.start : songLengthOf(prevT);
+      api("event", { video_id: prevT.video_id, listened: d, duration: d, skipped: false, ...origin(prevT) }).catch(() => {});
+    }
+    if (e.repeat) setRepeat(false); // that was the one more play
+    else {
+      if (prevT) S.history.push(prevT);
+      const i = S.queue.findIndex((q) => q.video_id === e.t.video_id);
+      if (i >= 0) { e.t = S.queue[i]; S.queue.splice(i, 1); }
+    }
+    S.current = e.t; S.started = Date.now(); S.resumeAt = 0;
+    renderNow(); renderQueue(); persist();
+    fill().then(prefetchNext, prefetchNext);
+  }
+  // Where the song is, and moving within it, on either player.
+  function pos() {
+    if (tape.on && tape.cur) return Math.max(0, (tape.seekTo ?? audio.currentTime) - tape.cur.start);
+    return audio.currentTime || 0;
+  }
+  function setPos(x) {
+    if (tape.on && tape.cur) return tapeSeekTo(tape.cur.start + Math.max(0, x));
+    audio.currentTime = x;
+  }
+  const loadedNow = () => !!S.current && (tape.on ? !!tape.cur && tape.cur.t.video_id === S.current.video_id
+    : !!audio.getAttribute("src") && audio._vid === S.current.video_id);
+  const songLengthOf = (t) => (t && t.duration) || 0;
+
   // How long the playing song is. YouTube's audio files are fragmented MP4, and Safari on iPhone
   // guesses their length, often far too long, then plays silence up to its guess before "ended".
   // YouTube Music's length is right, so use it whenever the browser's figure runs well past it.
-  const overguessed = (t) => !!t && t.duration > 0 && !(audio.duration <= t.duration + 3);
+  const overguessed = (t) => !tape.on && !!t && t.duration > 0 && !(audio.duration <= t.duration + 3);
   function songLength() {
+    if (tape.on && tape.cur) return tape.cur.end !== Infinity ? tape.cur.end - tape.cur.start : songLengthOf(S.current);
     const t = S.current, d = audio.duration && isFinite(audio.duration) ? audio.duration : 0;
     return overguessed(t) ? t.duration : d || (t && t.duration) || 0;
   }
@@ -454,6 +786,15 @@
   function play(t, { fade = 0, autoplay = true, at = 0 } = {}) {
     if (!t) return;
     endFade();
+    if (tapeWanted()) {
+      tapePlay(t, at);
+      S.current = t; S.started = Date.now(); S.resumeAt = 0;
+      if (autoplay) startPlayback(); else { audio.pause(); setLoading(false); }
+      renderNow(); renderQueue(); persist();
+      fill().then(prefetchNext, prefetchNext);
+      return;
+    }
+    tapeDetach();
     const old = audio, reuse = canReuse(t);
     if (reuse) { audio = standby; standby = old; }
     else { audio.src = srcFor(t); audio._vid = t.video_id; }
@@ -468,7 +809,7 @@
   }
   function preloadNext(remaining) {
     const n = S.queue[0];
-    if (!volWorks || S.casting || repeating() || !n || standby._vid === n.video_id) return;
+    if (!volWorks || S.casting || tape.on || repeating() || !n || standby._vid === n.video_id) return;
     if (remaining > Math.max(25, (+S.settings.crossfade || 0) + 10)) return;
     standby.src = srcFor(n); standby._vid = n.video_id; standby._fade = 1;
     standby.preload = "auto"; standby.load();
@@ -492,7 +833,7 @@
   function finish(skippedByUser) {
     const t = S.current;
     if (!t) return;
-    const listened = audio.currentTime || 0;
+    const listened = pos();
     const dur = songLength();
     const skipped = skippedByUser && dur > 0 && listened < dur * 0.5;
     api("event", { video_id: t.video_id, listened, duration: dur, skipped, ...origin(t) }).catch(() => {});
@@ -513,7 +854,7 @@
     play(S.queue.shift());
   }
   function prev() {
-    if (audio.currentTime > 5 || !S.history.length) { audio.currentTime = 0; return; }
+    if (pos() > 5 || !S.history.length) { setPos(0); return; }
     if (S.current) S.queue.unshift(S.current);
     S.current = null;
     play(S.history.pop());
@@ -622,12 +963,17 @@
   onAudio("playing", () => {
     S.errStreak = 0; $("#playBanner").hidden = true; playedOnce = true; setLoading(false);
     clearTimeout(bufT); bufT = setTimeout(bufferAhead, 4000); // after this song has a head start
+    if (tape.on) setMediaHandlers(); // iOS listens to the handlers set once the page is "now playing"
   });
   onAudio("waiting", () => {
     if (pastEnd(-1.5)) return songEnded(); // Safari ran out of song but thinks there's more: move on
     if (!audio.paused) setLoading(true); // buffering mid-song, e.g. after a seek
   });
-  onAudio("loadedmetadata", () => { if (S.resumeAt) { audio.currentTime = S.resumeAt; S.resumeAt = 0; } });
+  onAudio("loadedmetadata", () => {
+    if (tape.on) { if (tape.seekTo != null) { audio.currentTime = tape.seekTo; tape.seekTo = null; } return; }
+    if (S.resumeAt) { audio.currentTime = S.resumeAt; S.resumeAt = 0; }
+  });
+  onAudio("seeking", () => { if (tape.on) tapePump(); });
   onAudio("ended", () => songEnded());
   function songEnded() {
     if (repeating()) {
@@ -635,7 +981,7 @@
       const d = songLength();
       api("event", { video_id: S.current.video_id, listened: d, duration: d, skipped: false, ...origin(S.current) }).catch(() => {});
       setRepeat(false);
-      audio.currentTime = 0; audio.play().catch(() => {});
+      setPos(0); if (!tape.on) audio.play().catch(() => {});
       return;
     }
     if (S.sleep && S.sleep.endOfSong) { // sleep timer: stop here, with the next song ready to go
@@ -648,6 +994,7 @@
     next(false);
   }
   onAudio("error", () => {
+    if (tape.on) return tapeFail(new Error("the browser stopped reading the tape" + (audio.error ? ` (${audio.error.code})` : "")));
     if (!S.current || !audio.getAttribute("src")) return;
     setLoading(false);
     const t = S.current; S.current = null; S.history.push(t);
@@ -666,10 +1013,11 @@
   const seek = $("#seek");
   let lastSave = 0;
   onAudio("timeupdate", () => {
+    if (tape.on) tapeTick(); // may move on to the next song
     // Lengths are whole seconds, so allow one more before deciding Safari is playing silence.
     if (pastEnd(1)) return songEnded();
-    const d = songLength();
-    const remaining = d ? d - audio.currentTime : Infinity;
+    const d = songLength(), at = pos();
+    const remaining = d ? d - at : Infinity;
     preloadNext(remaining);
     const cf = +S.settings.crossfade || 0;
     if (cf > 0 && !fadeT && !repeating() && !(S.sleep && S.sleep.endOfSong) && !audio.paused && remaining <= cf
@@ -679,11 +1027,13 @@
     checkSleep();
     if (Date.now() - lastSave > 15000) { lastSave = Date.now(); persist(); } // remember the position
     if (lyr) syncLyrics();
-    $("#tCur").textContent = fmt(audio.currentTime);
+    $("#tCur").textContent = fmt(at);
     $("#tDur").textContent = fmt(d);
-    if (!seeking && d) { seek.value = (1000 * audio.currentTime) / d; seek.style.setProperty("--p", seek.value / 10 + "%"); }
+    if (!seeking && d) { seek.value = (1000 * Math.min(at, d)) / d; seek.style.setProperty("--p", seek.value / 10 + "%"); }
     if ("mediaSession" in navigator && d && navigator.mediaSession.setPositionState) {
-      try { navigator.mediaSession.setPositionState({ duration: d, position: Math.min(audio.currentTime, d), playbackRate: 1 }); } catch {}
+      try { navigator.mediaSession.setPositionState({ duration: d, position: Math.min(at, d), playbackRate: 1 }); } catch {}
+      // on the tape, iOS's lock screen also needs telling it's playing again after each position update
+      if (tape.on) navigator.mediaSession.playbackState = audio.paused ? "paused" : "playing";
     }
   });
   // While dragging, a bubble above the handle shows the time you'd land on.
@@ -699,7 +1049,7 @@
     seekTip.style.left = `calc(${p}% + ${7 - 0.14 * p}px)`; // follow the 14px handle's centre
     seekTip.hidden = false;
   });
-  seek.addEventListener("change", () => { const d = songLength(); if (d) audio.currentTime = (seek.value / 1000) * d; seeking = false; hideSeekTip(); });
+  seek.addEventListener("change", () => { const d = songLength(); if (d) setPos((seek.value / 1000) * d); seeking = false; hideSeekTip(); });
   ["pointerup", "pointercancel", "blur"].forEach((ev) => seek.addEventListener(ev, hideSeekTip));
 
   // Volume. iPhones and iPads ignore page volume (only the hardware buttons work), so hide it there.
@@ -751,7 +1101,7 @@
   $("#btnPlay").onclick = async () => {
     if (!S.current) { await fill(1); return play(S.queue.shift()); }
     if (audio.paused) {
-      if (!audio.getAttribute("src") || audio._vid !== S.current.video_id) play(S.current, { at: S.resumeAt || 0 });
+      if (!loadedNow()) play(S.current, { at: S.resumeAt || 0 });
       else startPlayback();
     } else { endFade(); audio.pause(); setLoading(false); }
   };
@@ -767,10 +1117,10 @@
       " ": () => $("#btnPlay").click(),
       j: () => next(true),
       k: prev,
-      h: () => { audio.currentTime = Math.max(0, audio.currentTime - 10); }, // jump 10 seconds back
+      h: () => setPos(Math.max(0, pos() - 10)), // jump 10 seconds back
       l: () => { // jump 10 seconds ahead, stopping short of the end
         const d = songLength();
-        if (d) audio.currentTime = Math.min(audio.currentTime + 10, Math.max(0, d - 1));
+        if (d) setPos(Math.min(pos() + 10, Math.max(0, d - 1)));
       },
       m: () => { if (volWorks) { $("#btnMute").click(); toast(S.muted ? "Muted" : `Volume ${vol.value}%`); } },
     };
@@ -779,14 +1129,18 @@
     e.preventDefault(); // Space doesn't scroll the page or also press a focused button
     run();
   });
-  if ("mediaSession" in navigator) {
+  function setMediaHandlers() {
+    if (!("mediaSession" in navigator)) return;
     const ms = navigator.mediaSession;
     ms.setActionHandler("play", () => audio.play());
     ms.setActionHandler("pause", () => { endFade(); audio.pause(); setLoading(false); });
     ms.setActionHandler("nexttrack", () => next(true));
     ms.setActionHandler("previoustrack", prev);
-    try { ms.setActionHandler("seekto", (e) => { audio.currentTime = e.seekTime; }); } catch {}
+    try { ms.setActionHandler("seekto", (e) => setPos(e.seekTime)); } catch {}
+    // no ±10 s buttons: with these cleared, iOS shows next and previous instead
+    for (const a of ["seekbackward", "seekforward"]) try { ms.setActionHandler(a, null); } catch {}
   }
+  setMediaHandlers();
 
   async function rate(r) {
     const t = S.current; if (!t) return;
@@ -863,6 +1217,7 @@
     const b = $("#sleepBadge");
     b.hidden = !S.sleep;
     b.textContent = S.sleep ? "☾ " + (S.sleep.endOfSong ? "end" : minsLeft() + "m") : "";
+    tapeSync(); // "end of song" means nothing lined up after it
   }
   function sleepMenu() {
     const opts = [[15, "15 minutes"], [30, "30 minutes"], [45, "45 minutes"], [60, "1 hour"], ["end", "End of this song"]];
@@ -1573,6 +1928,21 @@
       if (e.target.checked) bufferAhead(); else dropBuffers();
     };
     pb.appendChild(buf);
+    if (tapeCan) { // iPhone and iPad: this device only
+      const lock = document.createElement("label"); lock.className = "toggle";
+      lock.innerHTML = `<input type="checkbox" ${store.get("lockplay", true) ? "checked" : ""}>
+        <span>Keep playing when the phone is locked: each song follows straight on from the last, so the next one starts without opening the app. Turn off to use AirPlay${tape.dead ? " (off for now: this device couldn't play a song this way)" : ""}</span>`;
+      lock.querySelector("input").onchange = (e) => {
+        store.set("lockplay", e.target.checked);
+        if (e.target.checked) tape.dead = false;
+        if (S.current && loadedNow()) { // switch now, from the same spot
+          const at = pos(), was = !audio.paused;
+          if (!e.target.checked) tapeDetach();
+          play(S.current, { at, autoplay: was });
+        }
+      };
+      pb.appendChild(lock);
+    }
   }
   $("#finds").addEventListener("click", (e) => {
     const b = e.target.closest("[data-findnext]"); if (!b) return;
@@ -1682,6 +2052,10 @@
   }
   $("#btnCast").onclick = () => {
     if (!audio.getAttribute("src")) return toast("Start a song first, then pick a device");
+    if (tape.on) { // AirPlay needs the usual player: switch to it, carrying on from here
+      store.set("lockplay", false); tapeLeave();
+      toast("Switched off “Keep playing when the phone is locked” for AirPlay");
+    }
     if (audio.remote && audio.remote.prompt) {
       audio.remote.prompt().catch((e) => { if (e.name !== "AbortError" && e.name !== "NotAllowedError") toast("Couldn't start casting: " + e.message); });
     } else if (audio.webkitShowPlaybackTargetPicker) audio.webkitShowPlaybackTargetPicker();
