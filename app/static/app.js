@@ -416,8 +416,9 @@
   const tapeCan = !!TapeMS && (tapeForced || (!volWorks && !!window.ManagedMediaSource));
   const AHEAD = 30, BEHIND = 20; // seconds of audio kept on the tape ahead of and behind where it's playing
   const tape = { on: false, dead: false, ms: null, sb: null, url: null, cur: null, lastInit: null, lastOff: null, seekTo: null,
-    busy: false, again: false, ending: false, retryT: 0, loaders: new Map() };
-  const tapeWanted = () => tapeCan && !tape.dead && !S.casting && store.get("lockplay", true);
+    busy: false, again: false, ending: false, retryT: 0, airplay: false, backPending: false, loaders: new Map() };
+  // On by default. (Kept under a new name: an earlier version switched it off for AirPlay and left it off.)
+  const tapeWanted = () => tapeCan && !tape.dead && !tape.airplay && !S.casting && store.get("lockstream", true);
   const fmtErr = (m) => Object.assign(new Error(m), { format: true });
   // MP4 boxes: [size][type][body]. kids() lists the complete ones in b[s, e).
   const u32 = (b, o) => ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0;
@@ -1930,10 +1931,10 @@
     pb.appendChild(buf);
     if (tapeCan) { // iPhone and iPad: this device only
       const lock = document.createElement("label"); lock.className = "toggle";
-      lock.innerHTML = `<input type="checkbox" ${store.get("lockplay", true) ? "checked" : ""}>
-        <span>Keep playing when the phone is locked: each song follows straight on from the last, so the next one starts without opening the app. Turn off to use AirPlay${tape.dead ? " (off for now: this device couldn't play a song this way)" : ""}</span>`;
+      lock.innerHTML = `<input type="checkbox" ${store.get("lockstream", true) ? "checked" : ""}>
+        <span>Keep playing when the phone is locked: each song follows straight on from the last, so the next one starts without opening the app. It steps aside by itself while you use AirPlay${tape.dead ? " (off for now: this device couldn't play a song this way)" : ""}</span>`;
       lock.querySelector("input").onchange = (e) => {
-        store.set("lockplay", e.target.checked);
+        store.set("lockstream", e.target.checked);
         if (e.target.checked) tape.dead = false;
         if (S.current && loadedNow()) { // switch now, from the same spot
           const at = pos(), was = !audio.paused;
@@ -2044,17 +2045,37 @@
       el.remote.addEventListener("connect", () => { S.casting = true; endFade(); $("#btnCast").classList.add("on"); });
       el.remote.addEventListener("disconnect", () => { S.casting = false; $("#btnCast").classList.remove("on"); });
     } else if (window.WebKitPlaybackTargetAvailabilityEvent) {
-      el.addEventListener("webkitplaybacktargetavailabilitychanged", (e) => { e.availability === "available" ? castSeen.add(el) : castSeen.delete(el); showCast(); });
+      el.addEventListener("webkitplaybacktargetavailabilitychanged", (e) => {
+        // the tape turns AirPlay off, so Safari stops looking for speakers: keep the button meanwhile
+        if (e.availability === "available") castSeen.add(el); else if (!tape.on) castSeen.delete(el);
+        showCast();
+      });
       el.addEventListener("webkitcurrentplaybacktargetiswirelesschanged", () => {
+        if (el !== audio) return;
         S.casting = !!el.webkitCurrentPlaybackTargetIsWireless; $("#btnCast").classList.toggle("on", S.casting);
+        if (S.casting) { clearTimeout(airplayT); if (tape.on) { tape.airplay = true; tapeLeave(); } }
+        else if (tape.airplay) backToTape(); // back on the iPhone's speaker, AirPods or the car
       });
     }
   }
+  // AirPlay needs the usual player, so the tape steps aside while it's in use and comes back by
+  // itself afterwards, from the same spot. Switching players while locked could stop the music,
+  // so if the app isn't on screen it waits until it is.
+  let airplayT = 0;
+  function backToTape() {
+    clearTimeout(airplayT); tape.airplay = false;
+    if (!tapeWanted() || tape.on || !loadedNow()) return;
+    if (document.visibilityState !== "visible") { tape.backPending = true; return; }
+    tape.backPending = false;
+    play(S.current, { at: pos(), autoplay: !audio.paused });
+  }
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && tape.backPending) backToTape(); });
   $("#btnCast").onclick = () => {
     if (!audio.getAttribute("src")) return toast("Start a song first, then pick a device");
-    if (tape.on) { // AirPlay needs the usual player: switch to it, carrying on from here
-      store.set("lockplay", false); tapeLeave();
-      toast("Switched off “Keep playing when the phone is locked” for AirPlay");
+    if (tape.on) { // switch to the usual player for the picker, carrying on from here
+      tape.airplay = true; tapeLeave();
+      // picked the iPhone itself (or nothing): no AirPlay started, so come back
+      clearTimeout(airplayT); airplayT = setTimeout(() => { if (!S.casting) backToTape(); }, 20000);
     }
     if (audio.remote && audio.remote.prompt) {
       audio.remote.prompt().catch((e) => { if (e.name !== "AbortError" && e.name !== "NotAllowedError") toast("Couldn't start casting: " + e.message); });
