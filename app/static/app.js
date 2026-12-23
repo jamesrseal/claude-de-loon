@@ -794,7 +794,8 @@
     // shows thumbs up lit too, so pressing it un-likes it there as well (if ratings sync).
     const on = r > 0 ? t.rating > 0 || !!t.liked : t.rating < 0;
     const nr = on ? 0 : r;
-    await api("rate", { video_id: t.video_id, rating: nr });
+    try { await api("rate", { video_id: t.video_id, rating: nr }); }
+    catch (e) { if (e.message !== "locked") toast(`Couldn't save that: ${e.message}`); return; }
     t.rating = nr; t.liked = nr > 0 ? 1 : 0;
     renderNow();
     if (nr < 0) { toast("Won't play that again"); next(true); }

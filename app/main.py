@@ -728,14 +728,22 @@ def rate(sp: Me, body: RateIn):
     # 0 = no opinion: un-liking (or undoing a thumbs down) is not the same as a thumbs down.
     # Anything but a like also clears the like you made in YouTube Music, as YTM does.
     sp.db.x("UPDATE tracks SET rating=?, liked=CASE WHEN ?<1 THEN 0 ELSE liked END WHERE video_id=?", (r, r, body.video_id))
-    if sp.settings()["sync_ratings"] and sp.client() is not None:
-        try:
-            sp.client().rate_song(body.video_id, {1: "LIKE", -1: "DISLIKE", 0: "INDIFFERENT"}[r])
-            if r == 1:  # liking it in YTM puts it in Liked Music, i.e. your library
-                sp.db.x("UPDATE tracks SET liked=1, in_library=1 WHERE video_id=?", (body.video_id,))
-        except Exception as e:
-            log.warning("rate sync failed: %s", e)
+    if sp.settings()["sync_ratings"] and sp.sync_via():
+        if r == 1:  # liking it in YTM puts it in Liked Music, i.e. your library
+            sp.db.x("UPDATE tracks SET liked=1, in_library=1 WHERE video_id=?", (body.video_id,))
+        # Tell YouTube Music in the background: the rating is already saved here, and a slow or
+        # signed-out YouTube shouldn't make the thumbs look broken.
+        threading.Thread(target=_sync_rating, args=(sp, body.video_id, r), daemon=True).start()
     return {"ok": True, "rating": r}
+
+
+def _sync_rating(sp: Space, vid: str, r: int):
+    try:
+        yt = sp.client()
+        if yt is not None:
+            yt.rate_song(vid, {1: "LIKE", -1: "DISLIKE", 0: "INDIFFERENT"}[r])
+    except Exception as e:
+        log.warning("rate sync failed: %s", e)
 
 
 # ---------------------------------------------------------------------------

@@ -1,5 +1,6 @@
 import os
 import tempfile
+import threading
 import time
 
 os.environ["DEEPCUT_DEMO"] = "1"
@@ -288,15 +289,47 @@ def test_unlike():
     yt = ME().client()
     orig = yt.rate_song
     yt.rate_song = lambda videoId, rating="INDIFFERENT": calls.append((videoId, rating)) or {}
+
+    def told(n):  # YouTube Music is told in the background
+        for _ in range(100):
+            if len(calls) >= n:
+                return calls[n - 1]
+            time.sleep(0.02)
+
     try:
         assert c.post("/api/rate", json={"video_id": vid, "rating": 0}).json()["rating"] == 0
         t = ME().db.track(vid)
         assert t["liked"] == 0 and t["rating"] == 0  # un-liked, but not thumbed down
-        assert calls[-1] == (vid, "INDIFFERENT")
+        assert told(1) == (vid, "INDIFFERENT")
         c.post("/api/rate", json={"video_id": vid, "rating": 1})
-        assert ME().db.track(vid)["liked"] == 1 and calls[-1] == (vid, "LIKE")
+        assert ME().db.track(vid)["liked"] == 1 and told(2) == (vid, "LIKE")
     finally:
         yt.rate_song = orig
+
+
+def test_rate_answers_without_waiting_for_youtube():
+    """A slow or failing YouTube Music doesn't hold up (or break) a thumbs down."""
+    _sync()
+    vid = ME().db.q("SELECT video_id FROM tracks WHERE rating=0 LIMIT 1")[0]["video_id"]
+    yt = ME().client()
+    orig = yt.rate_song
+    gate = threading.Event()
+
+    def slow(videoId, rating="INDIFFERENT"):
+        gate.wait(5)
+        raise RuntimeError("signed out")
+
+    yt.rate_song = slow
+    try:
+        t0 = time.time()
+        assert c.post("/api/rate", json={"video_id": vid, "rating": -1}).json()["rating"] == -1
+        assert time.time() - t0 < 2
+        assert ME().db.track(vid)["rating"] == -1
+    finally:
+        gate.set()
+        time.sleep(0.1)
+        yt.rate_song = orig
+        c.post("/api/rate", json={"video_id": vid, "rating": 0})
 
 
 def test_share_and_import():
